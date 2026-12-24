@@ -5,7 +5,7 @@ export const config = {
   llm: {
     baseUrl: (process.env.LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, ""),
     apiKey: process.env.LLM_API_KEY || "",
-    model: process.env.LLM_MODEL || "gemini-2.5-flash",
+    model: process.env.LLM_MODEL || "gemini-3.5-flash-lite",
     priceIn: Number(process.env.LLM_PRICE_IN || 0),
     priceOut: Number(process.env.LLM_PRICE_OUT || 0),
   },

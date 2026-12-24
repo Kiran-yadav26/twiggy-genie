@@ -3,7 +3,7 @@ name: Evals
 on:
   workflow_dispatch:
     inputs:
-      model: { description: Model, default: gemini-2.5-flash }
+      model: { description: Model, default: gemini-3.5-flash-lite }
       base_url: { description: OpenAI-compatible base URL, default: "https://generativelanguage.googleapis.com/v1beta/openai" }
       limit: { description: Number of intents, default: "40" }
 permissions:
