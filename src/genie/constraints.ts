@@ -1,0 +1,54 @@
+/**
+ * Restrictions read from the user's own words by code, so they hold even if the model ignores them.
+ * Only user messages are parsed, never tool results.
+ */
+import type { Allergen, Diet } from "../domain/types.js";
+
+const WORDS: [RegExp, Allergen[]][] = [
+  [/^(peanuts?|groundnuts?|moongphali)$/, ["peanut"]],
+  [/^(tree[ _-]?nuts?|cashews?|almonds?|kaju|badam|walnuts?|pista)$/, ["tree_nut"]],
+  [/^(nuts?)$/, ["peanut", "tree_nut"]],
+  [/^(dairy|milk|lactose)$/, ["dairy"]],
+  [/^(gluten|wheat)$/, ["gluten"]],
+  [/^(eggs?|anda)$/, ["egg"]],
+  [/^(soy|soya)$/, ["soy"]],
+  [/^(shellfish|prawns?|shrimps?|crabs?|seafood)$/, ["shellfish"]],
+];
+const WORD = "(tree[ _-]?nuts?|peanuts?|groundnuts?|moongphali|cashews?|almonds?|kaju|badam|walnuts?|pista|nuts?|dairy|milk|lactose|gluten|wheat|eggs?|anda|soya?|shellfish|prawns?|shrimps?|crabs?|seafood)";
+const LIST = `${WORD}(?:\\s*(?:,|and|or|&|aur)\\s*${WORD})*`;
+const PHRASES = [
+  new RegExp(`\\b(?:no|without|avoid|bina|allergic to|allergy to|can't (?:eat|have)|cannot (?:eat|have)|don't add)\\s+(?:any\\s+)?(${LIST})`, "gi"),
+  new RegExp(`\\b(${LIST})[\\s-]*(?:free|allergy|allergic|ke bina)\\b`, "gi"),
+];
+
+export function statedAllergens(text: string): Allergen[] {
+  const found = new Set<Allergen>();
+  for (const phrase of PHRASES)
+    for (const match of text.matchAll(phrase))
+      for (const word of match[1].toLowerCase().matchAll(new RegExp(WORD, "g")))
+        for (const [pattern, allergens] of WORDS) if (pattern.test(word[0])) allergens.forEach((a) => found.add(a));
+  return [...found];
+}
+
+export function statedDiet(text: string): Diet | undefined {
+  const t = text.toLowerCase().replace(/\bnon[\s-]?veg(etarian)?\b/g, "");
+  if (/\bjain\b/.test(t)) return "jain";
+  if (/\bvegetarian\b|\bpure veg\b|\b(i am|i'm|im|i eat only|only|main)\s+veg\b/.test(t)) return "veg";
+  if (/\beggetarian\b/.test(t)) return "eggetarian";
+  return undefined;
+}
+
+/** A spending limit: number, `null` when the user lifts it, `undefined` when not mentioned. */
+export function statedBudget(text: string): number | null | undefined {
+  const t = text.toLowerCase().replace(/(\d),(\d)/g, "$1$2");
+  if (/\b(no (budget|price) limit|any price|budget doesn't matter)\b/.test(t)) return null;
+  const match =
+    t.match(/\b(?:under|below|within|less than|max(?:imum)?|up ?to|budget(?: of| is)?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,6})\b(?!\s*(?:min|km))/) ??
+    t.match(/(?:₹|rs\.?\s*)?(\d{2,6})\s*(?:ke andar|se kam|or less)\b/);
+  return match ? Number(match[1]) : undefined;
+}
+
+const YES = /^\s*(yes|y|yeah|yep|yup|sure|ok|okay|confirm|confirmed|go ahead|do it|order it|place( the| my)?( order| it)?|haan|haa|ha|ji haan|haan ji|kar do|haan kar do|order kar do)([\s,]+(please|confirm|place (it|the order)|go ahead|kar do))?[\s.!👍]*$/i;
+const NO = /^\s*(no|nope|nah|cancel|cancel it|don't|stop|nahi|nahin|mat karo|not now)([\s,]+(thanks|thank you))?[\s.!]*$/i;
+export const isYes = (text: string) => YES.test(text);
+export const isNo = (text: string) => NO.test(text);

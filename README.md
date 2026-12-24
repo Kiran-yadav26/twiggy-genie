@@ -1,0 +1,114 @@
+# Twiggy Genie
+
+Order food from Twiggy by talking to it, from Genie (Twiggy's web agent) or from any MCP client.
+
+- **Commerce API**: auth, profiles, search with filters and ETA, menus, carts, orders, an order simulator
+- **MCP server**: `/mcp` (Streamable HTTP, per-user bearer token), 8 typed tools
+- **Genie**: streaming chat, visible tool calls, live cart, order updates, voice input and spoken replies
+
+One Node process serves all three. TypeScript, Express, Postgres (embedded PGlite when no `DATABASE_URL`), official MCP SDK.
+
+## Run it
+
+Needs Node 22.9 or newer.
+
+```bash
+npm install
+npm run dev            # http://localhost:3000, seeds itself from data/
+npm test
+```
+
+With no configuration Genie uses a **rule-based parser instead of an LLM**, which understands only simple requests.
+For real natural-language ordering, copy `.env.example` to `.env` and set `LLM_API_KEY`
+(Gemini by default; for Groq or OpenRouter also set `LLM_BASE_URL` and `LLM_MODEL`).
+
+## Get a test token
+
+```bash
+curl -s -X POST http://localhost:3000/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+# {"token":"twg_..."}
+```
+
+`diet` is `veg`, `jain`, `eggetarian` or `nonveg`. Each call creates a fresh user. You can also sign up in the web app and click **MCP token**.
+
+## Connect an MCP client
+
+**MCP Inspector**: `npx @modelcontextprotocol/inspector`, choose Streamable HTTP, URL `http://localhost:3000/mcp`, header `Authorization: Bearer <token>`.
+
+**Cursor** (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "twiggy": { "url": "http://localhost:3000/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+**Claude Desktop** (`claude_desktop_config.json`, through the `mcp-remote` bridge):
+
+```json
+{ "mcpServers": { "twiggy": { "command": "npx",
+  "args": ["mcp-remote", "http://localhost:3000/mcp", "--header", "Authorization:${AUTH}"],
+  "env": { "AUTH": "Bearer <token>" } } } }
+```
+
+| Tool | What it does |
+| --- | --- |
+| `search_restaurants` | Open restaurants in your city, only with dishes safe for you |
+| `get_menu` | Safe dishes, plus blocked ones with reasons |
+| `add_to_cart` | Add, set quantity (`mode: "set"`), remove (quantity 0) |
+| `view_cart` | Items, total, ETA, warnings |
+| `preview_order` | Validates the cart; returns a `confirmation_id` (5 minutes, single use) |
+| `place_order` | Requires that id; above ₹2,000 also `confirm_high_value` |
+| `track_order`, `cancel_order` | Status; cancel while `PLACED` or `ACCEPTED` |
+
+## Guardrails (enforced in code)
+
+- Allergen and diet checks run at search, add, preview and place. Restrictions said in chat ("no peanuts") are added on top of the profile.
+- `place_order` consumes a confirmation id bound to the user, the exact cart and the address.
+- Genie's model is never given `place_order`. Only Genie's own code calls it, after the user's "yes" (twice above ₹2,000).
+- Restaurant descriptions are never returned by any endpoint or tool, so injected text cannot reach a model.
+
+**Known limit:** for third-party MCP clients, the server cannot see what the user typed. It guarantees a fresh preview before every order and an extra flag above ₹2,000, but asking the user is up to that client.
+
+## Evals
+
+```bash
+npm run eval              # all 40 intents; uses the LLM if LLM_API_KEY is set
+npm run eval -- --rules   # rule-based baseline
+```
+
+Or on GitHub: add the secret `LLM_API_KEY`, then run the **Evals** workflow.
+
+### Rule-based baseline (no LLM)
+
+| Metric | Value |
+| --- | --- |
+| Model | rules (no LLM) |
+| Intents run | 40 |
+| Task success | 40/40 (100.0%) |
+| Of which impossible in the dataset (correct answer: order nothing) | 6 |
+| Constraint violations | 0 |
+| Average tool calls | 2.48 |
+| Latency p50 / p95 | 78 ms / 115 ms |
+| Tokens in / out | 0 / 0 |
+| Cost (USD, at configured prices) | 0 (no LLM) |
+
+Read these numbers with care: the parser was written with the sample intents in view, so they show the tool flow and guardrails work, not how well Genie understands new phrasing. Latency excludes any model call.
+
+### LLM run
+
+Not run yet. Add the results here after running the command above with a key.
+
+### How success is judged
+
+Grading reads the database, not the model's claims: every ordered or carted dish is re-checked against diet and allergens, totals against stated limits, and no order may exist before "yes". Some intents ask for food the dataset lacks in that city (for example chicken biryani in Delhi); for those, ordering nothing and saying so is the pass.
+
+## Deploy
+
+`Dockerfile` and `render.yaml` are included. On Render: New > Blueprint, pick this repo, set `DATABASE_URL` (Neon or Supabase) and `LLM_API_KEY`. Without `DATABASE_URL` data lives in memory and is lost on restart.
+
+Run a single instance: chat sessions, rate limits and live order events are held in memory.
+
+## Configuration
+
+See `.env.example`. `ENFORCE_HOURS=true` also closes restaurants outside `open_hours` (IST); by default only `is_open` is used, so tests behave the same at any time of day. `EVAL_TOKEN_ENABLED=false` turns off the public test-token endpoint.

@@ -1,0 +1,28 @@
+# Manual run: add the repository secret LLM_API_KEY, then Actions > Evals > Run workflow.
+name: Evals
+on:
+  workflow_dispatch:
+    inputs:
+      model: { description: Model, default: gemini-2.5-flash }
+      base_url: { description: OpenAI-compatible base URL, default: "https://generativelanguage.googleapis.com/v1beta/openai" }
+      limit: { description: Number of intents, default: "40" }
+permissions:
+  contents: read
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run eval -- --limit "$LIMIT"
+        env:
+          LIMIT: ${{ inputs.limit }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ inputs.model }}
+          LLM_BASE_URL: ${{ inputs.base_url }}
+      - run: cat eval/results/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: eval-results, path: eval/results }

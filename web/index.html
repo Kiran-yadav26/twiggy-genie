@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twiggy Genie</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1><span class="mark">✦</span> Twiggy Genie</h1>
+    <div id="userbar" hidden>
+      <span id="who"></span>
+      <button type="button" data-action="profile">Profile</button>
+      <button type="button" data-action="token">MCP token</button>
+      <button type="button" data-action="reset">New chat</button>
+      <button type="button" data-action="logout">Log out</button>
+    </div>
+  </header>
+
+  <main id="auth" hidden>
+    <form id="authform" class="card">
+      <h2 id="authtitle">Log in</h2>
+      <label>Email <input name="email" type="email" required autocomplete="email"></label>
+      <label>Password <input name="password" type="password" required minlength="8" autocomplete="current-password"></label>
+      <fieldset id="signupfields" hidden disabled></fieldset>
+      <p class="error" id="autherror" role="alert"></p>
+      <button type="submit" class="primary">Continue</button>
+      <button type="button" id="switch" class="link">New here? Sign up</button>
+    </form>
+  </main>
+
+  <main id="app" hidden>
+    <section class="chat">
+      <div id="log" aria-live="polite"></div>
+      <form id="chatform">
+        <input id="message" placeholder="Something spicy under ₹300 in 30 minutes, no peanuts" maxlength="1000" autocomplete="off" aria-label="Message">
+        <button type="button" id="mic" title="Speak your order" hidden>🎤</button>
+        <label class="speak" title="Read replies aloud"><input type="checkbox" id="speak"> 🔊</label>
+        <button type="submit" class="primary" id="send">Send</button>
+      </form>
+    </section>
+    <aside>
+      <div class="card"><h2>Your cart</h2><div id="cart"></div></div>
+      <div class="card"><h2>Orders</h2><div id="orders"></div></div>
+    </aside>
+  </main>
+
+  <dialog id="dialog">
+    <form id="dialogform" method="dialog">
+      <h2 id="dialogtitle"></h2>
+      <div id="dialogbody"></div>
+      <p class="error" id="dialogerror" role="alert"></p>
+      <div class="row">
+        <button type="button" id="dialogclose">Close</button>
+        <button type="submit" id="dialogsave" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="profilefields">
+    <label>Name <input name="name" required maxlength="80"></label>
+    <label>Address <input name="address" required minlength="3" maxlength="200"></label>
+    <label>City <select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
+    <label>Diet <select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-veg</option></select></label>
+    <label>Default budget (₹) <input name="budget" type="number" min="1" max="100000"></label>
+    <div class="checks">Allergies
+      <label><input type="checkbox" name="allergens" value="peanut"> peanut</label>
+      <label><input type="checkbox" name="allergens" value="tree_nut"> tree nut</label>
+      <label><input type="checkbox" name="allergens" value="dairy"> dairy</label>
+      <label><input type="checkbox" name="allergens" value="gluten"> gluten</label>
+      <label><input type="checkbox" name="allergens" value="egg"> egg</label>
+      <label><input type="checkbox" name="allergens" value="soy"> soy</label>
+      <label><input type="checkbox" name="allergens" value="shellfish"> shellfish</label>
+    </div>
+  </template>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
