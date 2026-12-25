@@ -14,7 +14,7 @@ Claude / Cursor / Inspector ─────────────MCP over HTTP
 | `src/domain` | Pure rules: diet/allergen violations, ETA, opening hours |
 | `src/services` | All business logic. REST and MCP are thin layers over it |
 | `src/mcp` | Tool schemas and bearer auth; stateless, one server per request |
-| `src/genie` | Agent loop, constraint parsing, LLM client, rule-based fallback |
+| `src/genie` | Agent loop, constraint parsing, LLM client, built-in fallback (also used when the LLM fails) |
 | `src/http` | REST API, chat stream, order events |
 
 Genie is an ordinary MCP client of `/mcp`, so it has no private path around the rules.
@@ -45,7 +45,7 @@ Six descriptions in the dataset contain instructions. Filtering phrases is easy 
 
 ## Constraints from the conversation
 
-Code reads allergens, diet and budget from user messages only, merges them into tool arguments, and the cart stores the diet and allergen restrictions so `preview` and `place` enforce them too. They can only tighten the profile. They last until the order is placed or the chat is reset. The parser covers common English and some Hinglish phrasing; anything it misses still depends on the model, so lasting allergies belong in the profile.
+Code reads allergens, diet and budget from user messages only, merges them into tool arguments, and the cart stores the diet and allergen restrictions so `preview` and `place` enforce them too. They can only tighten the profile. They last until the order is placed or the chat is reset. The parser covers common English and some Hindi and Hinglish phrasing; anything it misses still depends on the model, so lasting allergies belong in the profile.
 
 ## An eval failure and the fix
 

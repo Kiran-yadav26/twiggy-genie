@@ -88,3 +88,24 @@ export function openAiCompatible(opts = config.llm): Model {
     },
   };
 }
+
+/** Uses the primary model, and switches to the backup for the rest of the turn if it fails. */
+export function withFallback(primary: Model, backup: Model): Model {
+  let failed = false;
+  return {
+    get name() {
+      return failed ? backup.name : primary.name;
+    },
+    async complete(messages, tools, onText) {
+      if (!failed) {
+        try {
+          return await primary.complete(messages, tools, onText);
+        } catch (e) {
+          console.error("LLM failed, using the built-in fallback:", (e as Error).message);
+          failed = true;
+        }
+      }
+      return backup.complete(messages, tools, onText);
+    },
+  };
+}

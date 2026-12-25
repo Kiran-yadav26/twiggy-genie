@@ -1,129 +1,21 @@
 /**
- * A deterministic stand-in for the LLM: keyword parsing that drives the same tools through the same
- * agent loop. It keeps Genie usable without an API key and gives evals a zero-cost baseline.
+ * The built-in (no LLM) brain. It drives the same tools through the same agent loop, so Genie works
+ * without an API key and keeps working if the model is down or rate limited.
  */
-import type { ChatMessage, Completion, Model, ToolCall } from "./llm.js";
+import { readFileSync } from "node:fs";
 import { statedBudget } from "./constraints.js";
+import type { ChatMessage, Completion, Model, ToolCall } from "./llm.js";
+import { findItems, fixSpelling, NOT_SOLD, toNumber, type Item } from "./menu-words.js";
+import { normalize } from "./text.js";
 
-const CUISINES = ["north indian", "south indian", "chinese", "seafood", "healthy", "street food"];
-const DISHES = [
-  "egg fried rice", "fried rice", "hyderabadi chicken biryani", "chicken biryani", "paneer biryani", "veg dum biryani",
-  "mutton biryani", "egg biryani", "biryani", "prawn curry", "crab masala", "fish fry", "butter chicken", "masala dosa",
-  "dosa", "idli", "vada pav", "pav bhaji", "pani puri", "bhel puri", "noodles", "manchurian", "paneer butter masala",
-  "kadai paneer", "chilli paneer", "paneer", "dal makhani", "khichdi", "salad", "brownie", "gulab jamun", "rasmalai",
-  "thali", "lemon rice", "jeera rice", "chole bhature", "paratha", "chicken",
+const CUISINES: [RegExp, string][] = [
+  [/north indian|punjabi/, "north indian"], [/south indian/, "south indian"], [/chinese/, "chinese"],
+  [/sea ?food/, "seafood"], [/healthy|diet food|low calorie/, "healthy"], [/street food|chaat\b/, "street food"],
 ];
-const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, ek: 1, do: 2, teen: 3 };
-
-function quantityOf(t: string): number | undefined {
-  const m =
-    t.match(/\b(?:for|make it)\s+(\d{1,2}|one|two|three|four|five|ek|do|teen)\b/) ??
-    t.match(/\border\s+(\d{1,2}|two|three|four|five)\b/) ??
-    t.match(/^(\d{1,2})\s+[a-z]/);
-  return m ? (NUMBERS[m[1]] ?? Number(m[1])) : undefined;
-}
-
-export function ruleModel(): Model {
-  let counter = 0;
-  const call = (name: string, args: object): Completion => ({
-    content: "",
-    toolCalls: [{ id: `rule_${++counter}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
-    usage: { input: 0, output: 0 },
-  });
-
-  return {
-    name: "rules (no LLM)",
-    async complete(messages, _tools, onText) {
-      const say = (content: string): Completion => {
-        onText(content);
-        return { content, toolCalls: [], usage: { input: 0, output: 0 } };
-      };
-      const start = messages.map((m) => m.role).lastIndexOf("user");
-      const text = (messages[start].content ?? "").toLowerCase();
-      const done = results(messages.slice(start + 1));
-      const last = done.at(-1);
-      const qty = quantityOf(text);
-
-      if (/\bcancel\b.*\border\b|\border\b.*\bcancel\b/.test(text)) {
-        if (!done.length) return call("track_order", {});
-        if (last!.name === "track_order" && !last!.error) return call("cancel_order", { order_id: last!.data.order_id });
-        return say(last!.error?.message ?? `Order ${last!.data.order_id} is cancelled.`);
-      }
-      if (/\b(track|where('s| is)|status)\b/.test(text)) {
-        if (!done.length) return call("track_order", {});
-        return say(last!.error?.message ?? `Order ${last!.data.order_id} from ${last!.data.restaurant_name} is ${last!.data.status}.`);
-      }
-
-      const swap = /\b(swap|replace|change)\b/.test(text);
-      const onlyQuantity = /^\s*(make it|make that)\b/.test(text);
-      if (swap || onlyQuantity || /\bremove\b/.test(text)) {
-        if (!done.length) return call("view_cart", {});
-        const cart = done[0].data;
-        if (!cart.items.length) return say("What would you like me to order? Your cart is empty.");
-        const target = cart.items.find((i: any) => text.includes(i.name.toLowerCase().split(" (")[0])) ??
-          cart.items.find((i: any) => text.split(/\W+/).some((w) => w.length > 3 && i.name.toLowerCase().includes(w))) ??
-          cart.items.at(-1);
-        if (onlyQuantity && qty !== undefined)
-          return last!.name === "view_cart" ? call("add_to_cart", { dish_id: target.dish_id, quantity: qty, mode: "set" })
-            : say(last!.error?.message ?? "Updated.");
-        if (!swap)
-          return last!.name === "view_cart" ? call("add_to_cart", { dish_id: target.dish_id, quantity: 0, mode: "set" })
-            : say("Removed.");
-        if (done.length === 1) return call("get_menu", { restaurant_id: cart.restaurant_id });
-        if (done.length === 2) {
-          const milder = /less spicy|milder|not so spicy/.test(text);
-          const next = done[1].data.items
-            .filter((d: any) => d.dish_id !== target.dish_id && (!milder || d.spice_level < target.spice_level))
-            .sort((a: any, b: any) => b.rating - a.rating)[0];
-          if (!next) return say(`I couldn't find a safe replacement for ${target.name} on this menu.`);
-          return call("add_to_cart", { dish_id: next.dish_id, quantity: target.quantity, mode: "set" });
-        }
-        if (done.length === 3 && !last!.error) return call("add_to_cart", { dish_id: target.dish_id, quantity: 0, mode: "set" });
-        return say(last!.error?.message ?? "Swapped.");
-      }
-
-      const dish = DISHES.find((d) => text.includes(d));
-      const cuisine = CUISINES.find((c) => text.includes(c));
-      const category = /dessert|sweet|meetha/.test(text) ? "dessert" : /\blight\b/.test(text) ? "light" : undefined;
-      const spicy = /spicy|teekha|tikha/.test(text) && !/less spicy|not spicy/.test(text);
-      const named = text.match(/\bfrom ([a-z]+ [a-z]+ \d+)/)?.[1];
-      const budget = statedBudget(text) ?? undefined;
-      const eta = text.match(/(\d{2,3})\s*min/)?.[1];
-      const usual = /\busual\b/.test(text);
-      const meal = /\b(lunch|dinner|breakfast|snack|food|meal|khana)\b/.test(text);
-
-      if (usual && !done.length) {
-        const id = messages[0].content?.match(/\[(D\d{4})\]/)?.[1];
-        if (id) return call("add_to_cart", { dish_id: id, quantity: qty ?? 1, replace_cart: true });
-      }
-      if (!dish && !cuisine && !category && !spicy && !named && !budget && !(meal && /jain|veg|gluten|dairy/.test(text)))
-        return say("Happy to help. What are you in the mood for: a dish or cuisine, and any budget?");
-
-      const filters = {
-        query: named ?? dish, cuisine, category, min_spice: spicy ? 4 : undefined,
-        max_price: budget ? Math.floor(budget / (qty ?? 1)) : undefined,
-        max_eta_minutes: eta ? Number(eta) : undefined, limit: 3,
-      };
-      if (!done.length) return call("search_restaurants", filters);
-      if (last!.name === "search_restaurants") {
-        const top = last!.data?.restaurants?.[0];
-        const firstSearch = done.length === 1;
-        if (top && firstSearch) {
-          const pick = top.matching_dishes[0];
-          return call("add_to_cart", { dish_id: pick.dish_id, quantity: qty ?? 1, mode: "set", replace_cart: true });
-        }
-        if (!top && firstSearch && dish) return call("search_restaurants", { ...filters, query: undefined });
-        if (!top) return say("I couldn't find anything that fits all of that safely. Could you relax the price, time or cuisine?");
-        const options = last!.data.restaurants.map((r: any) => `${r.matching_dishes[0].name} (₹${r.matching_dishes[0].price}, ${r.name})`);
-        return say(`I couldn't find "${dish}" in your city that fits your diet, allergies and limits. Alternatives: ${options.join("; ")}. Want one of these?`);
-      }
-      return say(last!.error?.message ?? "Here is your cart.");
-    },
-  };
-}
 
 interface Result {
   name: string;
+  args: any;
   data: any;
   error?: { code: string; message: string };
 }
@@ -133,10 +25,317 @@ function results(messages: ChatMessage[]): Result[] {
   const out: Result[] = [];
   for (const m of messages) {
     for (const c of m.tool_calls ?? []) calls.set(c.id, c);
-    if (m.role === "tool") {
+    const call = m.role === "tool" ? calls.get(m.tool_call_id!) : undefined;
+    if (call) {
       const data = JSON.parse(m.content!);
-      out.push({ name: calls.get(m.tool_call_id!)!.function.name, data, error: data.error });
+      out.push({ name: call.function.name, args: JSON.parse(call.function.arguments || "{}"), data, error: data.error });
     }
   }
   return out;
+}
+
+/** The numbered options shown for a search: up to two dishes per restaurant, six in all. */
+const optionsFrom = (restaurants: any[]) =>
+  restaurants.flatMap((r: any) => r.matching_dishes.slice(0, 2).map((d: any) => ({ ...d, restaurant: r.name }))).slice(0, 6);
+
+/** The most recent list shown to the user, so "the second one" has something to point at. */
+function lastOptions(messages: ChatMessage[]): { dish_id: string; name: string }[] {
+  for (const r of results(messages).reverse()) {
+    if (r.name === "search_restaurants" && r.data.restaurants?.length) return optionsFrom(r.data.restaurants);
+    if (r.name === "get_menu" && r.data.items?.length) return r.data.items.slice(0, 10);
+  }
+  return [];
+}
+
+const RESTAURANTS = (JSON.parse(readFileSync(new URL("../../data/restaurants.json", import.meta.url), "utf8")) as { name: string }[])
+  .map((r) => r.name.toLowerCase())
+  .sort((a, b) => b.length - a.length);
+/** A restaurant the user named, including one that doesn't exist ("order from Spice House 7"). */
+const restaurantIn = (text: string) =>
+  RESTAURANTS.find((name) => new RegExp(`\\b${name}\\b`).test(text)) ??
+  text.match(/\b(?:from|menu of|menu for) ([a-z]+ [a-z]+ \d{1,3})\b/)?.[1];
+
+const short = (name: string) => name.toLowerCase().replace(/ \(.*\)$/, "");
+
+export function ruleModel(): Model {
+  let counter = 0;
+  const calls = (list: [string, object][]): Completion => ({
+    content: "",
+    toolCalls: list.map(([name, args]) => ({
+      id: `rule_${Date.now()}_${++counter}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+    })),
+    usage: { input: 0, output: 0 },
+  });
+  const call = (name: string, args: object = {}) => calls([[name, args]]);
+
+  return {
+    name: "built-in (no LLM)",
+    async complete(messages, _tools, onText) {
+      const say = (content: string): Completion => {
+        onText(content);
+        return { content, toolCalls: [], usage: { input: 0, output: 0 } };
+      };
+      const start = messages.map((m) => m.role).lastIndexOf("user");
+      const raw = messages[start].content ?? "";
+      const text = fixSpelling(normalize(raw));
+      const done = results(messages.slice(start + 1));
+      const earlier = messages.slice(0, start);
+      const last = done.at(-1);
+      const failed = () => say(last!.error!.message);
+      const items = findItems(text);
+      const has = (re: RegExp) => re.test(text);
+
+      // ---------- small talk and help ----------
+      if (has(/^(hi+|hello|hey|namaste|yo|good (morning|afternoon|evening))( genie| there| ji| bhai)?$/))
+        return say("Hi! Tell me what you'd like to eat, or say \"show restaurants\".");
+      if (has(/^(thanks|thank you|shukriya)\b/)) return say("You're welcome. Enjoy your meal!");
+      if (has(/^(bye|bas|bas itna hi|that's all|nothing)$/)) return say("Okay. I'm here when you're hungry.");
+      if (has(/\bhelp\b|what can you do|kya kar sakte/))
+        return say("I can find food, add several dishes at once, change your cart, show menus, place, track, cancel and repeat orders.");
+      if (has(/\baddress\b/) && has(/change|update|badal|wrong/))
+        return say("For safety I don't change addresses from chat. Use the Profile button to update it.");
+      if (has(/\b(refund|complaint|not delivered|wrong order|cold food|missing item)\b/))
+        return say("Sorry about that. I can't process refunds or complaints here. Please contact Twiggy support with your order id.");
+
+      if (has(/^(never ?mind|leave it|forget it|i don't want (that|it|this)|no thanks|rehne do|chodo)$/))
+        return say("Okay. Nothing is ordered without your yes. Tell me if you want something else.");
+      if (has(/\b(weather|joke|news|movie|cricket|score)\b|\d+ ?[+*/] ?\d+|who are you|your name/))
+        return say("I'm Genie, and I only help with food on Twiggy. What would you like to eat?");
+
+      // ---------- orders ----------
+      if (has(/what did i (order|eat)|order history|(my )?(past|previous|recent) orders?|my orders/)) {
+        if (!done.length) return call("track_order");
+        if (done[0].error) return say("You haven't ordered anything yet.");
+        const o = done[0].data;
+        return say(`Your latest order was ${o.items.map((i: any) => `${i.quantity} × ${i.name}`).join(", ")} from ${o.restaurant_name}, ₹${o.total} (${o.status.replaceAll("_", " ")}). Say "reorder" to get it again. The Orders tab has the full list.`);
+      }
+      if (has(/\bcancel\b/) && has(/order/)) {
+        if (!done.length) return call("track_order");
+        if (last!.name === "track_order" && !last!.error) return call("cancel_order", { order_id: last!.data.order_id });
+        return last!.error ? failed() : say(`Order ${last!.data.order_id} is cancelled.`);
+      }
+      if (has(/\breorder\b|order again|same order|repeat (my |the )?(last )?order|last order|pichla order|wahi (order|khana)|same again/)) {
+        if (!done.length) return call("track_order");
+        if (done[0].error) return failed();
+        if (done.length === 1)
+          return calls(done[0].data.items.map((i: any, n: number) =>
+            ["add_to_cart", { dish_id: i.dish_id, quantity: i.quantity, mode: "set", replace_cart: n === 0 }]));
+        return last!.error ? failed() : say("");
+      }
+      if (has(/\btrack\b|where('s| is)\b.*\b(order|food)|order (status|kahan|where)|\bstatus\b|kitna time|kab (aayega|tak)|how long/) && !items.length) {
+        if (!done.length) return call("track_order");
+        return last!.error ? failed() : say(`Order ${last!.data.order_id} from ${last!.data.restaurant_name} is ${last!.data.status.replaceAll("_", " ")}.`);
+      }
+
+      // ---------- cart ----------
+      if (has(/(clear|empty|delete|reset)\b.*\bcart|cart\b.*(khali|clear|empty|delete)|remove (everything|all)|sab (hata|remove)/)) {
+        if (!done.length) return call("view_cart");
+        const lines = done[0].data.items;
+        if (done.length === 1 && lines.length)
+          return calls(lines.map((i: any) => ["add_to_cart", { dish_id: i.dish_id, quantity: 0, mode: "set" }]));
+        return say("Your cart is empty now.");
+      }
+      if (has(/\b(checkout|check out|place (the |my |this )?order|order (it|this|kar do|karo|place)$|confirm (the |my )?order|buy (it|now))\b/) && !items.length) {
+        if (!done.length) return call("view_cart");
+        if (!done[0].data.items.length) return say("Your cart is empty. What should I add?");
+        return done.length === 1 ? call("preview_order") : say("");
+      }
+      if (has(/\b(show|view|see|check|what('s| is) in)\b.*\b(cart|basket|total|bill)\b|\b(cart|total|bill)\b.*\b(show|kya|kitna)\b|^(my )?cart$/)) {
+        if (!done.length) return call("view_cart");
+        const c = done[0].data;
+        if (!c.items.length) return say("Your cart is empty.");
+        return say(`${c.items.map((i: any) => `• ${i.quantity} × ${i.name}: ₹${i.line_total}`).join("\n")}\nTotal ₹${c.total} (${c.restaurant_name}). Say \"checkout\" to order.`);
+      }
+
+      const spiceEdit = !items.length && has(/\b(less|more) spicy\b|milder|spicier|kam (spicy|teekha)|zyada (spicy|teekha)/);
+      const swap = has(/\b(swap|replace|change|badal)/) || (spiceEdit && results(earlier).some((r) => r.name === "add_to_cart" && !r.error));
+      const remove = has(/\b(remove|delete|hata|hatao|nikalo|nikal)\b|hata do|\bcancel\b/);
+      const oneMore = has(/\b(one|ek) (more|aur)\b|\b(aur|more) (ek|one)\b|add (another|one more)|increase (the )?(quantity|qty)/) && !items.length;
+      const listShown = /Say a number/.test(earlier.filter((m) => m.role === "assistant" && m.content).at(-1)?.content ?? "");
+      const bare = !listShown && /^\d{1,2}$/.test(text) ? text : undefined;
+      const setQty = text.match(/\b(?:make (?:it|that|them)|isko|quantity(?: to)?) (\d+|one|two|three|four|five|six|ten|ek|do|teen|char|paanch)\b/)?.[1] ?? bare;
+      if (swap || remove || oneMore || setQty) {
+        if (!done.length) return call("view_cart");
+        const cart = done[0].data;
+        if (!cart.items.length) return say("What would you like me to order? Your cart is empty.");
+        const target = cart.items.find((i: any) => items.some((x) => short(i.name).includes(x.query))) ??
+          cart.items.find((i: any) => text.split(/\W+/).some((w) => w.length > 3 && short(i.name).includes(w))) ??
+          (swap && items.length > 1 ? undefined : cart.items.at(-1));
+        if (!target) return say(`${items[0].query} isn't in your cart. Say "show cart" to see what is.`);
+        const update = (quantity: number) => call("add_to_cart", { dish_id: target.dish_id, quantity, mode: "set" });
+        const after = () => (last!.error ? failed() : say("Cart updated."));
+        if (!swap) {
+          const quantity = setQty ? toNumber(setQty) : oneMore ? target.quantity + 1 : 0;
+          if (quantity === undefined) return say("How many would you like?");
+          return done.length === 1 ? update(quantity) : after();
+        }
+        if (done.length === 1) return call("get_menu", { restaurant_id: cart.restaurant_id });
+        if (done.length === 2) {
+          const wanted = items.find((x) => !short(target.name).includes(x.query))?.query;
+          const next = done[1].data.items
+            .filter((d: any) => short(d.name) !== short(target.name))
+            .filter((d: any) => !wanted || short(d.name).includes(wanted))
+            .filter((d: any) => !has(/less spicy|milder|not so spicy|kam (spicy|teekha)/) || d.spice_level < target.spice_level)
+            .filter((d: any) => !has(/more spicy|spicier|zyada (spicy|teekha)/) || d.spice_level > target.spice_level)
+            .sort((a: any, b: any) => b.rating - a.rating)[0];
+          if (!next) return say(`I couldn't find a safe replacement for ${target.name} on this menu.`);
+          return call("add_to_cart", { dish_id: next.dish_id, quantity: target.quantity, mode: "set" });
+        }
+        if (done.length === 3 && !last!.error) return update(0);
+        return after();
+      }
+
+      // ---------- picking from a list ----------
+      const picks: [RegExp, number][] = [[/\b(first|1st|pehla|number 1)\b|^1$/, 0], [/\b(second|2nd|doosra|dusra|number 2)\b|^2$/, 1], [/\b(third|3rd|teesra|number 3)\b|^3$/, 2], [/\b(fourth|4th|number 4)\b|^4$/, 3], [/\b(fifth|5th|number 5)\b|^5$/, 4], [/\b(sixth|6th|number 6)\b|^6$/, 5]];
+      const pick = picks.find(([re]) => re.test(text))?.[1];
+      const another = has(/\b(something else|another (one|option)|different|kuch aur|aur kuch|other option)\b/);
+      if ((pick !== undefined || another) && !items.length) {
+        const options = lastOptions(earlier);
+        if (!done.length && options.length) {
+          const inCart = results(earlier).filter((r) => r.name === "add_to_cart" && !r.error).map((r) => r.args.dish_id);
+          const choice = pick !== undefined ? options[pick] : options.find((o) => !inCart.includes(o.dish_id));
+          if (choice) return call("add_to_cart", { dish_id: choice.dish_id, mode: "set", replace_cart: true });
+        }
+        if (done.length) return last!.error ? failed() : say("");
+        return say("I don't have a list to pick from yet. What are you craving?");
+      }
+
+      // ---------- menus and browsing ----------
+      const named = restaurantIn(text);
+      if (named && has(/\bmenu\b|kya (hai|milta)|what.*(have|serve)/)) {
+        if (!done.length) return call("search_restaurants", { query: named, limit: 1 });
+        const found = done[0].data.restaurants?.[0];
+        if (!found) return say(`I couldn't find "${named}" open in your city.`);
+        if (done.length === 1) return call("get_menu", { restaurant_id: found.restaurant_id });
+        return say(`${found.name}:\n${last!.data.items.slice(0, 10).map((d: any, i: number) => `${i + 1}. ${d.name}: ₹${d.price}`).join("\n")}\nSay a number to add one.`);
+      }
+
+      const cuisine = CUISINES.find(([re]) => re.test(text))?.[1];
+      const category = has(/dessert|sweet|meetha/) ? "dessert" : has(/\blight\b|halka/) ? "light" : undefined;
+      const spicy = has(/spicy|teekha|tikha/) && !has(/less spicy|not (too )?spicy|kam (spicy|teekha)/);
+      const mild = has(/less spicy|not (too )?spicy|mild|kam (spicy|teekha)/);
+      const cheap = has(/cheap|sasta|lowest price|budget friendly/);
+      const fast = has(/fast|quick|jaldi|fatafat/);
+      const budget = statedBudget(text) ?? undefined;
+      const eta = text.match(/(\d{2,3}) ?min/)?.[1];
+      const ordering = has(/\b(order|add|mangao|get me|chahiye|send|bring|buy)\b/);
+      let browse = has(/\b(show|list|suggest|recommend|options|which|what('s| is| are| can| should| do)?|do you (have|sell)|restaurants?|dikhao|batao|kya (hai|milega|khau|khaun))\b/) &&
+        !has(/\b(order|add|mangao|get me)\b/);
+      const meal = has(/\b(lunch|dinner|breakfast|snacks?|food|meal|khana|bhookh|hungry|best|popular|anything|whatever|kuch bhi|cheap\w*)\b/);
+      const vegOnly = has(/\bveg\b/) && !has(/non ?-?veg/);
+      const nonVeg = has(/non ?-?veg/);
+
+      // "I'm hungry" or "anything good" gives nothing to choose by, so show options instead of picking.
+      if (!ordering && meal && !items.length && !(cuisine || category || spicy || mild || budget || eta || vegOnly || nonVeg || named) &&
+        !has(/\b(lunch|dinner|breakfast|jain|gluten|dairy)\b/)) browse = true;
+      const filters = {
+        cuisine, category,
+        veg_only: vegOnly || undefined,
+        min_spice: spicy ? 4 : undefined,
+        max_spice: mild ? 2 : undefined,
+        max_eta_minutes: eta ? Number(eta) : undefined,
+        sort_by: cheap ? "price" : fast ? "eta" : undefined,
+      };
+      const add = (dishId: string, quantity: number, replace: boolean): [string, object] =>
+        ["add_to_cart", { dish_id: dishId, quantity, mode: "set", replace_cart: replace }];
+
+      if (has(/\busual\b/)) {
+        const id = messages[0].content?.match(/\[(D\d{4})\]/)?.[1];
+        if (!done.length) return id ? calls([add(id, 1, true)]) : say("You have no past orders yet, so there's no usual. What would you like today?");
+        return last!.error ? failed() : say("");
+      }
+
+      const soldOut = text.match(NOT_SOLD)?.[0];
+      if (soldOut && !items.length) {
+        if (!done.length) return call("search_restaurants", { limit: 3 });
+        const options = optionsFrom(done[0].data.restaurants).map((d: any, i: number) => `${i + 1}. ${d.name} (₹${d.price})`);
+        return say(`No restaurant here sells ${soldOut}. You could try:\n${options.join("\n")}\nSay a number to add one.`);
+      }
+
+      const attributes = cuisine || category || spicy || mild || cheap || fast || budget || eta || vegOnly || nonVeg || named;
+      if (!items.length && !attributes && !browse && !meal)
+        return say("Happy to help. What are you in the mood for: a dish or cuisine, and any budget?");
+
+      // Several dishes: find one restaurant that has as many of them as possible.
+      if (items.length > 1) return multi(items, { filters, budget, done, call, calls, say, add });
+
+      const item: Item | undefined = items[0];
+      const quantity = item?.quantity ?? toNumber(text.match(/\b(?:for|order) (\w+)\b/)?.[1] ?? "") ?? 1;
+      const search = {
+        ...filters,
+        query: named ?? item?.query ?? (nonVeg ? "chicken" : undefined),
+        max_price: budget ? Math.floor(budget / quantity) : undefined,
+        limit: browse ? 5 : 3,
+      };
+      const adding = has(/\b(add|also|bhi)\b/);
+      if (adding && item) {
+        if (!done.length) return call("view_cart");
+        const cart = done[0].data;
+        if (cart.restaurant_id) {
+          if (done.length === 1) return call("get_menu", { restaurant_id: cart.restaurant_id });
+          if (done.length === 2) {
+            const match = last!.data.items.filter((d: any) => d.name.toLowerCase().includes(item.query))
+              .sort((a: any, b: any) => b.rating - a.rating)[0];
+            if (match) return call("add_to_cart", { dish_id: match.dish_id, quantity });
+            return say(`${cart.restaurant_name} doesn't have a safe "${item.query}". Say "order ${item.query}" to start a new cart from another place.`);
+          }
+          return last!.error ? failed() : say("");
+        }
+      }
+      const searches = done.filter((r) => r.name === "search_restaurants");
+      if (!searches.length) return call("search_restaurants", search);
+      const found = searches.at(-1)!;
+      const list = found.data?.restaurants ?? [];
+      if (last!.name === "add_to_cart") return last!.error ? failed() : say("");
+      if (list.length) {
+        const options = optionsFrom(list).map((d: any, i: number) =>
+          `${i + 1}. ${d.name}: ₹${d.price}, ${d.restaurant}, ${d.eta_minutes} min`);
+        if (searches.length === 1 && !browse) return calls([add(list[0].matching_dishes[0].dish_id, quantity, true)]);
+        const asked = item?.query ?? (category === "dessert" ? "desserts" : category ?? cuisine);
+        const intro = searches.length > 1
+          ? `I couldn't find "${asked}" in your city within your limits. Other options:`
+          : "Here are some options:";
+        return say(`${intro}\n${options.join("\n")}\nSay a number and I'll add it.`);
+      }
+      if (searches.length === 1 && (item || category || cuisine))
+        return call("search_restaurants", { ...search, query: undefined, category: undefined, cuisine: undefined });
+      return say("I couldn't find anything that fits all of that safely. Could you relax the price, time or cuisine?");
+    },
+  };
+}
+
+function multi(items: Item[], ctx: {
+  filters: object;
+  budget?: number;
+  done: Result[];
+  call: (name: string, args: object) => Completion;
+  calls: (list: [string, object][]) => Completion;
+  say: (content: string) => Completion;
+  add: (dishId: string, quantity: number, replace: boolean) => [string, object];
+}): Completion {
+  const { done, say } = ctx;
+  if (!done.length)
+    return ctx.calls(items.map((i) => ["search_restaurants", { ...ctx.filters, query: i.query, limit: 20 }]));
+  if (done.some((r) => r.name === "add_to_cart")) return say(done.find((r) => r.error)?.error?.message ?? "");
+
+  const found = items.map((item, n) => ({ item, restaurants: done[n]?.data?.restaurants ?? [] }));
+  const coverage = new Map<string, number>();
+  for (const f of found)
+    for (const r of f.restaurants) coverage.set(r.restaurant_id, (coverage.get(r.restaurant_id) ?? 0) + 1);
+  const best = [...coverage].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (!best) return say(`${items.map((i) => i.query).join(" and ")}: not available in your city within your limits. Say "show restaurants" to see what is.`);
+
+  const adds: [string, object][] = [];
+  const missing: string[] = [];
+  for (const f of found) {
+    const restaurant = f.restaurants.find((r: any) => r.restaurant_id === best);
+    if (restaurant) adds.push(ctx.add(restaurant.matching_dishes[0].dish_id, f.item.quantity ?? 1, !adds.length));
+    else missing.push(f.item.query);
+  }
+  if (missing.length) {
+    const completion = ctx.calls(adds);
+    completion.content = `No single restaurant has everything, so I left out: ${missing.join(", ")}.`;
+    return completion;
+  }
+  return ctx.calls(adds);
 }

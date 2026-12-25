@@ -1,12 +1,12 @@
 import type { AddressInfo } from "node:net";
 import { config } from "./config.js";
 import { createDatabase } from "./db.js";
-import { openAiCompatible, type Model } from "./genie/llm.js";
+import { openAiCompatible, withFallback, type Model } from "./genie/llm.js";
 import { ruleModel } from "./genie/rules.js";
 import { createApp } from "./http/app.js";
 import { createServices } from "./services/index.js";
 
-export const defaultModel = (): Model => (config.llm.apiKey ? openAiCompatible() : ruleModel());
+export const defaultModel = (): Model => (config.llm.apiKey ? withFallback(openAiCompatible(), ruleModel()) : ruleModel());
 
 export async function start(port = config.port, getModel: () => Model = defaultModel) {
   const db = await createDatabase();

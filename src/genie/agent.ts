@@ -45,7 +45,7 @@ export async function connectTools(mcpUrl: string, token: string): Promise<Clien
 function systemPrompt({ profile, usuals }: TurnContext, session: Session): string {
   const hour = (new Date().getUTCHours() + new Date().getUTCMinutes() / 60 + 5.5) % 24;
   const meal = hour < 11 ? "breakfast" : hour < 16 ? "lunch" : hour < 19 ? "an evening snack" : "dinner";
-  return `You are Genie, Twiggy's food ordering assistant. Reply briefly, in the user's language (English or Hinglish).
+  return `You are Genie, Twiggy's food ordering assistant. Reply briefly and always in English, even when the user writes in Hindi or Hinglish.
 
 User: ${profile.name}, ${profile.city}. Diet: ${profile.diet}. Allergies: ${profile.allergens.join(", ") || "none"}. Default budget: ${profile.budget ? `₹${profile.budget}` : "none"}.
 Stated in this chat: diet ${session.diet ?? "-"}, avoid ${session.allergens.join(", ") || "-"}, limit ${session.maxTotal ? `₹${session.maxTotal}` : "-"}.
@@ -53,6 +53,7 @@ It is around ${meal} time in India.${usuals.length ? `\nPast favourites: ${usual
 
 How to work:
 - Act when the request names a dish, cuisine, category, taste or budget: search, choose the best match, add_to_cart, then preview_order.
+- Customers ask for anything, in English, Hindi or Hinglish, often with typos. Handle it: several dishes at once, cart edits, menus, comparisons, repeat orders, tracking, cancelling. If a dish is not on Twiggy, say so and suggest something close. For refunds or complaints, point to Twiggy support. You cannot change the address; point to the Profile button.
 - Ask exactly one short question, without calling add_to_cart, when there is nothing to search for ("something nice") or a reference has no target ("make it two" with an empty cart; check view_cart).
 - "Make it two" means add_to_cart with mode="set". To swap a dish, add the new one and set the old one to quantity 0.
 - If what they asked for conflicts with their diet or allergies, say why and offer alternatives; don't add one without their agreement.
@@ -146,7 +147,7 @@ export async function runTurn(opts: {
       session.pending = { confirmationId: data.confirmation_id, total: data.cart.total, askedTwice: false };
       emit({ type: "cart", cart: data.cart });
       say((outcome.reply ? "\n\n" : "") + renderPreview(data));
-    } else say((outcome.reply ? "\n\n" : "") + `${data.error.message}. Tell me what to change.`);
+    } else say((outcome.reply ? "\n\n" : "") + `${data.error.message}. ${data.error.code === "OVER_BUDGET" ? 'Say "any price" to remove the limit, or tell me what to change.' : "Tell me what to change."}`);
     return ok;
   };
 
@@ -216,7 +217,7 @@ export async function runTurn(opts: {
       if (args) {
         if (!specs.some((s) => s.function.name === name))
           result = { error: { code: "NOT_ALLOWED", message: `${name} is not available to you` } };
-        else if (name === "cancel_order" && !/cancel/i.test(text))
+        else if (name === "cancel_order" && !/cancel|कैंसल|कैंसिल|रद्द/i.test(text))
           result = { error: { code: "NOT_ALLOWED", message: "The user did not ask to cancel" } };
         else if (name === "preview_order") {
           previewed = true;

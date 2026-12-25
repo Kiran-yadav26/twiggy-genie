@@ -17,7 +17,8 @@ async function api(path, options = {}) {
     body: options.body && JSON.stringify(options.body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error?.message ?? `Request failed (${res.status})`);
+  if (res.status === 401 && profile) signedOut();
+  if (!res.ok) throw Object.assign(new Error(data.error?.message ?? `Request failed (${res.status})`), { code: data.error?.code });
   return data;
 }
 
@@ -59,6 +60,8 @@ function signedIn(p) {
   $("#auth").hidden = true;
   $("#app").hidden = false;
   $("#userbar").hidden = false;
+  $("#tabs").hidden = false;
+  showView("chat");
   $("#who").textContent = `${p.name} · ${p.city} · ${p.diet}`;
   $("#log").replaceChildren();
   bubble("genie", `Hi ${p.name}! Tell me what you feel like eating.`);
@@ -73,6 +76,8 @@ function signedIn(p) {
 }
 
 function signedOut() {
+  profile = null;
+  $("#tabs").hidden = true;
   events?.close();
   $("#auth").hidden = false;
   $("#app").hidden = true;
@@ -125,32 +130,169 @@ $("#dialogform").onsubmit = async (e) => {
   }
 };
 
-// ---------- cart and orders ----------
+// ---------- tabs ----------
+function showView(name) {
+  for (const view of document.querySelectorAll(".view")) view.hidden = view.id !== `view-${name}`;
+  for (const tab of $("#tabs").children) tab.setAttribute("aria-pressed", String(tab.dataset.view === name));
+  if (name === "browse") search().catch(showError);
+  if (name === "orders") refreshOrders().catch(showError);
+}
+$("#tabs").onclick = (e) => e.target.dataset.view && showView(e.target.dataset.view);
+
+const muted = (textContent) => el("p", { className: "muted", textContent });
+const button = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
+const rupees = (n) => `₹${n}`;
+function showError(err) {
+  $("#toast")?.remove();
+  const toast = el("div", { id: "toast", role: "alert", textContent: err.message });
+  document.body.append(toast);
+  setTimeout(() => toast.remove(), 5000);
+}
+
+// ---------- restaurants and menus ----------
+function dishRow(dish) {
+  return el("li", { className: "dish" },
+    el("div", {},
+      el("span", { className: `dot ${dish.veg_type}`, title: dish.veg_type }),
+      el("strong", { textContent: dish.name }),
+      muted(`${rupees(dish.price)} · ★ ${dish.rating} · ${dish.eta_minutes} min · spice ${dish.spice_level}/5`
+        + (dish.allergens.length ? ` · contains ${dish.allergens.join(", ").replaceAll("_", " ")}` : ""))),
+    button("Add", () => addToCart({ dish_id: dish.dish_id }).catch(showError)));
+}
+
+const restaurantHead = (r) => el("div", {},
+  el("h3", { textContent: r.name }),
+  muted(`${r.cuisine} · ★ ${r.rating} · ${r.open_hours}${r.is_open ? "" : " · Closed"}`));
+
+async function search() {
+  const data = new FormData($("#filters"));
+  const params = new URLSearchParams({ limit: "20" });
+  for (const [key, value] of data) if (value) params.set(key, key === "veg_only" ? "true" : value);
+  const { restaurants } = await api(`/restaurants?${params}`);
+  $("#results").replaceChildren(...(restaurants.length ? restaurants.map((r) => el("article", { className: "card" },
+    restaurantHead(r),
+    el("ul", {}, ...r.matching_dishes.map(dishRow)),
+    button("See full menu", () => openMenu(r.restaurant_id).catch(showError), "link"),
+  )) : [muted(`Nothing in ${profile.city} matches that with your diet and allergies. Try fewer filters.`)]));
+}
+$("#filters").onsubmit = (e) => {
+  e.preventDefault();
+  search().catch(showError);
+};
+
+async function openMenu(id) {
+  const menu = await api(`/restaurants/${id}/menu`);
+  $("#results").replaceChildren(
+    button("← All restaurants", () => search().catch(showError), "link"),
+    el("article", { className: "card" }, restaurantHead(menu.restaurant), el("ul", {}, ...menu.items.map(dishRow))),
+    menu.blocked.length ? el("details", { className: "card" },
+      el("summary", { textContent: `${menu.blocked.length} dishes hidden for your diet or allergies` }),
+      el("ul", {}, ...menu.blocked.map((d) => el("li", {}, el("span", { textContent: d.name }),
+        el("span", { className: "muted", textContent: d.reasons.join(", ") }))))) : null,
+  );
+}
+
+// ---------- cart and checkout ----------
+async function addToCart(item) {
+  try {
+    renderCart(await api("/cart/items", { method: "POST", body: item }));
+  } catch (err) {
+    if (err.code !== "DIFFERENT_RESTAURANT") throw err;
+    if (!confirm("Your cart has dishes from another restaurant. Empty it and add this one?")) return;
+    renderCart(await api("/cart/items", { method: "POST", body: { ...item, replace_cart: true } }));
+  }
+}
+
 function renderCart(cart) {
   const box = $("#cart");
-  if (!cart?.items?.length) return void box.replaceChildren(el("p", { className: "muted", textContent: "Nothing here yet." }));
+  if (!cart?.items?.length) return void box.replaceChildren(muted("Nothing here yet."));
+  const setQuantity = (dish_id, quantity) => () => addToCart({ dish_id, quantity, mode: "set" }).catch(showError);
   box.replaceChildren(
-    el("p", { className: "muted", textContent: cart.restaurant_name }),
+    muted(cart.restaurant_name),
+    el("ul", {}, ...cart.items.map((i) => el("li", { className: "line" },
+      el("span", { textContent: i.name }),
+      el("span", { className: "stepper" },
+        el("button", { type: "button", textContent: "−", ariaLabel: `One less ${i.name}`, onclick: setQuantity(i.dish_id, i.quantity - 1) }),
+        el("span", { textContent: i.quantity }),
+        el("button", { type: "button", textContent: "+", ariaLabel: `One more ${i.name}`, onclick: setQuantity(i.dish_id, i.quantity + 1) })),
+      el("span", { textContent: rupees(i.line_total) })))),
+    el("p", { className: "total" }, el("span", { textContent: "Total" }), el("span", { textContent: rupees(cart.total) })),
+    muted(`About ${cart.eta_minutes} min to ${cart.delivery_address}`),
+    ...cart.warnings.map((w) => el("p", { className: "warn", textContent: w })),
+    el("div", { className: "row" },
+      button("Clear", async () => renderCart(await api("/cart", { method: "DELETE" }).catch(showError))),
+      button("Checkout", () => checkout().catch(showError), "primary")),
+  );
+}
+
+async function checkout() {
+  const preview = await api("/cart/preview", { method: "POST", body: {} });
+  const { cart } = preview;
+  let confirmedAmount = false;
+  $("#checkoutbody").replaceChildren(
+    muted(cart.restaurant_name),
     el("ul", {}, ...cart.items.map((i) => el("li", {},
-      el("span", { textContent: `${i.quantity} × ${i.name}` }), el("span", { textContent: `₹${i.line_total}` })))),
-    el("p", { className: "total" }, el("span", { textContent: "Total" }), el("span", { textContent: `₹${cart.total}` })),
-    el("p", { className: "muted", textContent: `About ${cart.eta_minutes} min to ${cart.delivery_address}` }),
+      el("span", { textContent: `${i.quantity} × ${i.name}` }), el("span", { textContent: rupees(i.line_total) })))),
+    el("p", { className: "total" }, el("span", { textContent: "To pay on delivery" }), el("span", { textContent: rupees(cart.total) })),
+    muted(`Arrives in about ${cart.eta_minutes} min at ${cart.delivery_address}`),
     ...cart.warnings.map((w) => el("p", { className: "warn", textContent: w })),
   );
+  $("#checkouterror").textContent = "";
+  $("#place").textContent = "Place order";
+  $("#place").disabled = false;
+  $("#place").onclick = async () => {
+    if (preview.requires_high_value_confirmation && !confirmedAmount) {
+      confirmedAmount = true;
+      $("#place").textContent = `Yes, I confirm ${rupees(cart.total)}`;
+      return;
+    }
+    $("#place").disabled = true;
+    try {
+      await api("/orders", {
+        method: "POST",
+        body: { confirmation_id: preview.confirmation_id, confirm_high_value: confirmedAmount },
+      });
+      $("#checkout").close();
+      await refresh();
+      showView("orders");
+    } catch (err) {
+      $("#checkouterror").textContent = err.message;
+    }
+  };
+  $("#checkout").showModal();
+}
+$("#checkoutclose").onclick = () => $("#checkout").close();
+
+// ---------- orders ----------
+const STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+const words = (status) => status.replaceAll("_", " ").toLowerCase();
+
+async function reorder(order) {
+  for (const [n, item] of order.items.entries()) {
+    const line = { dish_id: item.dish_id, quantity: item.quantity, mode: "set" };
+    // Only the first line may replace the cart, after asking.
+    if (n === 0) await addToCart(line);
+    else renderCart(await api("/cart/items", { method: "POST", body: line }));
+  }
 }
 
 async function refreshOrders() {
   const { orders } = await api("/orders");
-  $("#orders").replaceChildren(...(orders.length ? orders.slice(0, 5).map((o) => el("div", { className: "order" },
-    el("div", {}, el("strong", { textContent: o.restaurant_name }), el("span", { textContent: ` ₹${o.total}` })),
-    el("span", { className: `badge ${o.status}`, textContent: o.status.replaceAll("_", " ") }),
-    o.cancellable ? el("button", {
-      type: "button", className: "link", textContent: "Cancel",
-      onclick: async () => {
-        await api(`/orders/${o.order_id}/cancel`, { method: "POST" }).catch((e) => bubble("status", e.message));
+  $("#orders").replaceChildren(...(orders.length ? orders.map((o) => el("article", { className: "card" },
+    el("h3", { textContent: `${o.restaurant_name} · ${rupees(o.total)}` }),
+    muted(`${new Date(o.placed_at).toLocaleString()} · ${o.order_id}`),
+    el("p", { textContent: o.items.map((i) => `${i.quantity} × ${i.name}`).join(", ") }),
+    o.status === "CANCELLED"
+      ? el("span", { className: "badge", textContent: "cancelled" })
+      : el("ol", { className: "steps" }, ...STEPS.map((s, i) =>
+        el("li", { className: i <= STEPS.indexOf(o.status) ? "done" : "", textContent: words(s) }))),
+    el("div", { className: "row" },
+      o.cancellable ? button("Cancel order", async () => {
+        await api(`/orders/${o.order_id}/cancel`, { method: "POST" }).catch(showError);
         refreshOrders();
-      },
-    }) : null)) : [el("p", { className: "muted", textContent: "No orders yet." })]));
+      }) : null,
+      button("Order again", () => reorder(o).catch(showError))),
+  )) : [muted("No orders yet.")]));
 }
 
 async function refresh() {
@@ -179,8 +321,8 @@ function summarise(result) {
 
 async function send(message) {
   bubble("user", message);
-  const button = $("#send");
-  button.disabled = true;
+  const sendButton = $("#send");
+  sendButton.disabled = true;
   const traces = new Map();
   let reply = null;
   let spoken = "";
@@ -230,7 +372,7 @@ async function send(message) {
   } catch (err) {
     bubble("status", err.message);
   } finally {
-    button.disabled = false;
+    sendButton.disabled = false;
     $("#message").focus();
   }
 }
@@ -241,6 +383,10 @@ $("#chatform").onsubmit = (e) => {
   if (!message || $("#send").disabled) return;
   $("#message").value = "";
   send(message);
+};
+
+$("#chips").onclick = (e) => {
+  if (e.target.tagName === "BUTTON" && !$("#send").disabled) send(e.target.textContent);
 };
 
 // ---------- voice input ----------

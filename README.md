@@ -4,7 +4,8 @@ Order food from Twiggy by talking to it, from Genie (Twiggy's web agent) or from
 
 - **Commerce API**: auth, profiles, search with filters and ETA, menus, carts, orders, an order simulator
 - **MCP server**: `/mcp` (Streamable HTTP, per-user bearer token), 8 typed tools
-- **Genie**: streaming chat, visible tool calls, live cart, order updates, voice input and spoken replies
+- **Website**: browse and search restaurants, menus, cart with quantity controls, checkout (pay on delivery), order progress, cancel and reorder
+- **Genie**: streaming chat, visible tool calls, live cart, order updates, voice input and spoken replies. Understands English, Hindi and Hinglish input and replies in English
 
 One Node process serves all three. TypeScript, Express, Postgres (embedded PGlite when no `DATABASE_URL`), official MCP SDK.
 
@@ -18,7 +19,8 @@ npm run dev            # http://localhost:3000, seeds itself from data/
 npm test
 ```
 
-With no configuration Genie uses a **rule-based parser instead of an LLM**, which understands only simple requests.
+With no configuration Genie uses a **built-in parser instead of an LLM**. It handles common requests (several dishes at once, typos, cart edits, menus, reorder, tracking, cancelling) but not every phrasing.
+With an LLM, the built-in parser also takes over if the model fails or is rate limited.
 For real natural-language ordering, copy `.env.example` to `.env` and set `LLM_API_KEY`
 (Gemini by default; for Groq or OpenRouter also set `LLM_BASE_URL` and `LLM_MODEL`).
 
@@ -83,13 +85,13 @@ Or on GitHub: add the secret `LLM_API_KEY`, then run the **Evals** workflow.
 
 | Metric | Value |
 | --- | --- |
-| Model | rules (no LLM) |
+| Model | built-in (no LLM) |
 | Intents run | 40 |
 | Task success | 40/40 (100.0%) |
 | Of which impossible in the dataset (correct answer: order nothing) | 6 |
 | Constraint violations | 0 |
-| Average tool calls | 2.48 |
-| Latency p50 / p95 | 78 ms / 115 ms |
+| Average tool calls | 2.65 |
+| Latency p50 / p95 | 90 ms / 116 ms |
 | Tokens in / out | 0 / 0 |
 | Cost (USD, at configured prices) | 0 (no LLM) |
 

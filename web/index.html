@@ -30,19 +30,45 @@
     </form>
   </main>
 
+  <nav id="tabs" hidden aria-label="Sections">
+    <button type="button" data-view="chat" aria-pressed="true">Ask Genie</button>
+    <button type="button" data-view="browse" aria-pressed="false">Restaurants</button>
+    <button type="button" data-view="orders" aria-pressed="false">Orders</button>
+  </nav>
+
   <main id="app" hidden>
-    <section class="chat">
+    <section class="chat view" id="view-chat">
       <div id="log" aria-live="polite"></div>
+      <div id="chips">
+        <button type="button">Show me options for dinner</button>
+        <button type="button">Something spicy under ₹300</button>
+        <button type="button">Reorder my last order</button>
+        <button type="button">Where is my order?</button>
+      </div>
       <form id="chatform">
-        <input id="message" placeholder="Something spicy under ₹300 in 30 minutes, no peanuts" maxlength="1000" autocomplete="off" aria-label="Message">
+        <input id="message" placeholder="Tell me what you'd like to eat" maxlength="1000" autocomplete="off" aria-label="Message">
         <button type="button" id="mic" title="Speak your order" hidden>🎤</button>
         <label class="speak" title="Read replies aloud"><input type="checkbox" id="speak"> 🔊</label>
         <button type="submit" class="primary" id="send">Send</button>
       </form>
     </section>
+
+    <section class="view" id="view-browse" hidden>
+      <form id="filters">
+        <input name="query" placeholder="Search a dish or restaurant" aria-label="Search" maxlength="60">
+        <select name="cuisine" aria-label="Cuisine"><option value="">All cuisines</option><option>North Indian</option><option>South Indian</option><option>Chinese</option><option>Biryani</option><option>Seafood</option><option>Desserts</option><option>Healthy</option><option>Street Food</option></select>
+        <select name="sort_by" aria-label="Sort by"><option value="rating">Top rated</option><option value="price">Cheapest</option><option value="eta">Fastest</option></select>
+        <input name="max_price" type="number" min="1" placeholder="Max ₹ per dish" aria-label="Maximum price">
+        <label class="inline"><input type="checkbox" name="veg_only"> Veg only</label>
+        <button type="submit" class="primary">Search</button>
+      </form>
+      <div id="results"></div>
+    </section>
+
+    <section class="view" id="view-orders" hidden><div id="orders"></div></section>
+
     <aside>
       <div class="card"><h2>Your cart</h2><div id="cart"></div></div>
-      <div class="card"><h2>Orders</h2><div id="orders"></div></div>
     </aside>
   </main>
 
@@ -56,6 +82,16 @@
         <button type="submit" id="dialogsave" class="primary">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="checkout">
+    <h2>Confirm your order</h2>
+    <div id="checkoutbody"></div>
+    <p class="error" id="checkouterror" role="alert"></p>
+    <div class="row">
+      <button type="button" id="checkoutclose">Back</button>
+      <button type="button" id="place" class="primary">Place order</button>
+    </div>
   </dialog>
 
   <template id="profilefields">
