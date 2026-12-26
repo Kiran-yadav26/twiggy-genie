@@ -33,18 +33,34 @@ function readProfile(form) {
   };
 }
 
-$("#signupfields").append(fields());
-$("#switch").onclick = () => {
-  signingUp = !signingUp;
+let currentView = "chat";
+let lastOrderMenuId = null;
+
+function setVoiceStatus(message = "") {
+  const node = $("#voice-status");
+  if (!node) return;
+  node.textContent = message;
+  node.hidden = !message;
+}
+
+function setAuthMode(signup) {
+  signingUp = signup;
   $("#signupfields").hidden = $("#signupfields").disabled = !signingUp;
   $("#authtitle").textContent = signingUp ? "Sign up" : "Log in";
   $("#switch").textContent = signingUp ? "Have an account? Log in" : "New here? Sign up";
+  $("#authform").password.setAttribute("autocomplete", signingUp ? "new-password" : "current-password");
   $("#autherror").textContent = "";
-};
+}
+
+$("#signupfields").append(fields());
+$("#switch").onclick = () => setAuthMode(!signingUp);
 $("#authform").onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
+  const submit = form.querySelector('button[type="submit"]');
   const credentials = { email: form.email.value, password: form.password.value };
+  submit.disabled = true;
+  $("#autherror").textContent = "";
   try {
     const body = signingUp ? { ...credentials, ...readProfile(form) } : credentials;
     const data = await api(signingUp ? "/auth/signup" : "/auth/login", { method: "POST", body });
@@ -52,6 +68,8 @@ $("#authform").onsubmit = async (e) => {
     signedIn(data.profile);
   } catch (err) {
     $("#autherror").textContent = err.message;
+  } finally {
+    submit.disabled = false;
   }
 };
 
@@ -65,20 +83,29 @@ function signedIn(p) {
   $("#who").textContent = `${p.name} · ${p.city} · ${p.diet}`;
   $("#log").replaceChildren();
   bubble("genie", `Hi ${p.name}! Tell me what you feel like eating.`);
-  refresh();
+  refresh().catch(showError);
   events?.close();
   events = new EventSource("/api/events");
   events.onmessage = (e) => {
-    const { order_id, status } = JSON.parse(e.data);
-    bubble("status", `Order ${order_id} is now ${status.replaceAll("_", " ").toLowerCase()}.`);
-    refreshOrders();
+    try {
+      const { order_id, status } = JSON.parse(e.data);
+      bubble("status", `Order ${order_id} is now ${status.replaceAll("_", " ").toLowerCase()}.`);
+      refreshOrders().catch(showError);
+    } catch {
+      // Ignore malformed heartbeat payloads.
+    }
   };
 }
 
 function signedOut() {
   profile = null;
+  lastOrderMenuId = null;
+  stopListening();
+  window.speechSynthesis?.cancel();
   $("#tabs").hidden = true;
   events?.close();
+  events = null;
+  setAuthMode(false);
   $("#auth").hidden = false;
   $("#app").hidden = true;
   $("#userbar").hidden = true;
@@ -86,21 +113,26 @@ function signedOut() {
 
 $("#userbar").onclick = async (e) => {
   const action = e.target.dataset.action;
-  if (action === "logout") {
-    await api("/auth/logout", { method: "POST" });
-    signedOut();
-  }
-  if (action === "reset") {
-    await api("/chat/reset", { method: "POST" });
-    $("#log").replaceChildren();
-    bubble("genie", "Fresh start. What would you like?");
-  }
-  if (action === "profile") openDialog("Your profile", fields(), true, profile);
-  if (action === "token") {
-    const { token } = await api("/tokens", { method: "POST" });
-    openDialog("Connect an MCP client", el("div", {},
-      el("p", { textContent: "Server URL" }), el("pre", { textContent: `${location.origin}/mcp` }),
-      el("p", { textContent: "Bearer token (shown once, valid 30 days)" }), el("pre", { textContent: token })), false);
+  if (!action) return;
+  try {
+    if (action === "logout") {
+      await api("/auth/logout", { method: "POST" });
+      signedOut();
+    }
+    if (action === "reset") {
+      await api("/chat/reset", { method: "POST" });
+      $("#log").replaceChildren();
+      bubble("genie", "Fresh start. What would you like?");
+    }
+    if (action === "profile") openDialog("Your profile", fields(), true, profile);
+    if (action === "token") {
+      const { token } = await api("/tokens", { method: "POST" });
+      openDialog("Connect an MCP client", el("div", {},
+        el("p", { textContent: "Server URL" }), el("pre", { textContent: `${location.origin}/mcp` }),
+        el("p", { textContent: "Bearer token (shown once, valid 30 days)" }), el("pre", { textContent: token })), false);
+    }
+  } catch (err) {
+    showError(err);
   }
 };
 
@@ -109,6 +141,7 @@ function openDialog(title, body, editable, values) {
   $("#dialogbody").replaceChildren(body);
   $("#dialogerror").textContent = "";
   $("#dialogsave").hidden = !editable;
+  $("#dialogsave").disabled = false;
   if (values) {
     const form = $("#dialogform");
     for (const key of ["name", "address", "city", "diet", "budget"]) form.elements[key].value = values[key] ?? "";
@@ -119,19 +152,29 @@ function openDialog(title, body, editable, values) {
 $("#dialogclose").onclick = () => $("#dialog").close();
 $("#dialogform").onsubmit = async (e) => {
   e.preventDefault();
+  const save = $("#dialogsave");
+  save.disabled = true;
+  $("#dialogerror").textContent = "";
   try {
     const data = await api("/me", { method: "PUT", body: readProfile(e.target) });
     profile = data.profile;
     $("#who").textContent = `${profile.name} · ${profile.city} · ${profile.diet}`;
     $("#dialog").close();
-    refresh();
+    await refresh();
+    if (currentView === "browse") {
+      if (lastOrderMenuId) await openMenu(lastOrderMenuId);
+      else await search();
+    }
   } catch (err) {
     $("#dialogerror").textContent = err.message;
+  } finally {
+    save.disabled = false;
   }
 };
 
 // ---------- tabs ----------
 function showView(name) {
+  currentView = name;
   for (const view of document.querySelectorAll(".view")) view.hidden = view.id !== `view-${name}`;
   for (const tab of $("#tabs").children) tab.setAttribute("aria-pressed", String(tab.dataset.view === name));
   if (name === "browse") search().catch(showError);
@@ -150,14 +193,16 @@ function showError(err) {
 }
 
 // ---------- restaurants and menus ----------
-function dishRow(dish) {
+function dishRow(dish, canAdd = true) {
+  const addBtn = button("Add", () => addToCart({ dish_id: dish.dish_id }).catch(showError));
+  addBtn.disabled = !canAdd;
   return el("li", { className: "dish" },
     el("div", {},
       el("span", { className: `dot ${dish.veg_type}`, title: dish.veg_type }),
       el("strong", { textContent: dish.name }),
       muted(`${rupees(dish.price)} · ★ ${dish.rating} · ${dish.eta_minutes} min · spice ${dish.spice_level}/5`
         + (dish.allergens.length ? ` · contains ${dish.allergens.join(", ").replaceAll("_", " ")}` : ""))),
-    button("Add", () => addToCart({ dish_id: dish.dish_id }).catch(showError)));
+    addBtn);
 }
 
 const restaurantHead = (r) => el("div", {},
@@ -165,13 +210,15 @@ const restaurantHead = (r) => el("div", {},
   muted(`${r.cuisine} · ★ ${r.rating} · ${r.open_hours}${r.is_open ? "" : " · Closed"}`));
 
 async function search() {
+  lastOrderMenuId = null;
+  $("#results").replaceChildren(muted("Loading restaurants…"));
   const data = new FormData($("#filters"));
   const params = new URLSearchParams({ limit: "20" });
   for (const [key, value] of data) if (value) params.set(key, key === "veg_only" ? "true" : value);
   const { restaurants } = await api(`/restaurants?${params}`);
   $("#results").replaceChildren(...(restaurants.length ? restaurants.map((r) => el("article", { className: "card" },
     restaurantHead(r),
-    el("ul", {}, ...r.matching_dishes.map(dishRow)),
+    el("ul", {}, ...r.matching_dishes.map((d) => dishRow(d, r.is_open))),
     button("See full menu", () => openMenu(r.restaurant_id).catch(showError), "link"),
   )) : [muted(`Nothing in ${profile.city} matches that with your diet and allergies. Try fewer filters.`)]));
 }
@@ -181,10 +228,19 @@ $("#filters").onsubmit = (e) => {
 };
 
 async function openMenu(id) {
+  lastOrderMenuId = id;
+  $("#results").replaceChildren(muted("Loading menu…"));
   const menu = await api(`/restaurants/${id}/menu`);
+  const canAdd = Boolean(menu.restaurant.is_open && menu.deliverable);
+  const notice = !menu.deliverable
+    ? el("p", { className: "warn", textContent: `This restaurant does not deliver to ${profile.city}.` })
+    : !menu.restaurant.is_open
+      ? el("p", { className: "warn", textContent: "This restaurant is currently closed." })
+      : null;
   $("#results").replaceChildren(
     button("← All restaurants", () => search().catch(showError), "link"),
-    el("article", { className: "card" }, restaurantHead(menu.restaurant), el("ul", {}, ...menu.items.map(dishRow))),
+    el("article", { className: "card" }, restaurantHead(menu.restaurant), notice,
+      el("ul", {}, ...menu.items.map((d) => dishRow(d, canAdd)))),
     menu.blocked.length ? el("details", { className: "card" },
       el("summary", { textContent: `${menu.blocked.length} dishes hidden for your diet or allergies` }),
       el("ul", {}, ...menu.blocked.map((d) => el("li", {}, el("span", { textContent: d.name }),
@@ -196,10 +252,12 @@ async function openMenu(id) {
 async function addToCart(item) {
   try {
     renderCart(await api("/cart/items", { method: "POST", body: item }));
+    return true;
   } catch (err) {
     if (err.code !== "DIFFERENT_RESTAURANT") throw err;
-    if (!confirm("Your cart has dishes from another restaurant. Empty it and add this one?")) return;
+    if (!confirm("Your cart has dishes from another restaurant. Empty it and add this one?")) return false;
     renderCart(await api("/cart/items", { method: "POST", body: { ...item, replace_cart: true } }));
+    return true;
   }
 }
 
@@ -220,7 +278,13 @@ function renderCart(cart) {
     muted(`About ${cart.eta_minutes} min to ${cart.delivery_address}`),
     ...cart.warnings.map((w) => el("p", { className: "warn", textContent: w })),
     el("div", { className: "row" },
-      button("Clear", async () => renderCart(await api("/cart", { method: "DELETE" }).catch(showError))),
+      button("Clear", async () => {
+        try {
+          renderCart(await api("/cart", { method: "DELETE" }));
+        } catch (err) {
+          showError(err);
+        }
+      }),
       button("Checkout", () => checkout().catch(showError), "primary")),
   );
 }
@@ -247,6 +311,7 @@ async function checkout() {
       return;
     }
     $("#place").disabled = true;
+    $("#checkouterror").textContent = "";
     try {
       await api("/orders", {
         method: "POST",
@@ -257,6 +322,11 @@ async function checkout() {
       showView("orders");
     } catch (err) {
       $("#checkouterror").textContent = err.message;
+      $("#place").disabled = false;
+      if (err.code === "INVALID_CONFIRMATION" || err.code === "CART_CHANGED") {
+        $("#place").textContent = "Refresh preview";
+        $("#place").onclick = () => checkout().catch(showError);
+      }
     }
   };
   $("#checkout").showModal();
@@ -271,8 +341,10 @@ async function reorder(order) {
   for (const [n, item] of order.items.entries()) {
     const line = { dish_id: item.dish_id, quantity: item.quantity, mode: "set" };
     // Only the first line may replace the cart, after asking.
-    if (n === 0) await addToCart(line);
-    else renderCart(await api("/cart/items", { method: "POST", body: line }));
+    if (n === 0) {
+      const added = await addToCart(line);
+      if (!added) return;
+    } else renderCart(await api("/cart/items", { method: "POST", body: line }));
   }
 }
 
@@ -287,9 +359,20 @@ async function refreshOrders() {
       : el("ol", { className: "steps" }, ...STEPS.map((s, i) =>
         el("li", { className: i <= STEPS.indexOf(o.status) ? "done" : "", textContent: words(s) }))),
     el("div", { className: "row" },
-      o.cancellable ? button("Cancel order", async () => {
-        await api(`/orders/${o.order_id}/cancel`, { method: "POST" }).catch(showError);
-        refreshOrders();
+      o.cancellable ? el("button", {
+        type: "button",
+        textContent: "Cancel order",
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            await api(`/orders/${o.order_id}/cancel`, { method: "POST" });
+          } catch (err) {
+            showError(err);
+          } finally {
+            await refreshOrders().catch(showError);
+          }
+        },
       }) : null,
       button("Order again", () => reorder(o).catch(showError))),
   )) : [muted("No orders yet.")]));
@@ -353,7 +436,10 @@ async function send(message) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }),
     });
     if (res.status === 401) return signedOut();
-    if (!res.ok) throw new Error((await res.json()).error.message);
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error?.message ?? `Request failed (${res.status})`);
+    }
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -364,9 +450,16 @@ async function send(message) {
       buffer = parts.pop();
       for (const part of parts) if (part.startsWith("data: ")) handle(JSON.parse(part.slice(6)));
     }
+    if (buffer.startsWith("data: ")) handle(JSON.parse(buffer.slice(6)));
     if ($("#speak").checked && spoken && window.speechSynthesis) {
+      const lang = $("#voice-lang").value || "en-IN";
+      const utterance = new SpeechSynthesisUtterance(spoken.replace(/[•⚠️]/g, "").replaceAll("₹", "rupees "));
+      utterance.lang = lang;
+      const voices = speechSynthesis.getVoices();
+      const match = voices.find((v) => v.lang === lang) || voices.find((v) => v.lang.startsWith(lang.split("-")[0]));
+      if (match) utterance.voice = match;
       speechSynthesis.cancel();
-      speechSynthesis.speak(new SpeechSynthesisUtterance(spoken.replace(/[•⚠️]/g, "").replaceAll("₹", "rupees ")));
+      speechSynthesis.speak(utterance);
     }
     await refreshOrders();
   } catch (err) {
@@ -391,18 +484,85 @@ $("#chips").onclick = (e) => {
 
 // ---------- voice input ----------
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let listening = false;
+
+function setMicState(active) {
+  listening = active;
+  $("#mic").classList.toggle("on", active);
+  $("#mic").setAttribute("aria-pressed", String(active));
+  $("#mic").setAttribute("aria-label", active ? "Stop voice input" : "Start voice input");
+  $("#mic").title = active ? "Stop listening" : "Speak your order";
+}
+
+function stopListening() {
+  if (recognition && listening) {
+    try {
+      recognition.stop();
+    } catch {
+      // Ignore if already stopped.
+    }
+  }
+  setMicState(false);
+}
+
+const VOICE_ERRORS = {
+  "not-allowed": "Microphone permission denied. Allow microphone access or type your message.",
+  "service-not-allowed": "Voice recognition is blocked in this browser. You can keep typing instead.",
+  "audio-capture": "No microphone was found. Check your microphone or type your message.",
+  "no-speech": "No speech detected. Tap the microphone and try again.",
+  network: "Voice recognition hit a network error. Please try again or type your message.",
+};
+
 if (Recognition) {
-  const recognition = new Recognition();
-  recognition.lang = "en-IN";
+  recognition = new Recognition();
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.lang = $("#voice-lang").value;
   recognition.onresult = (e) => {
-    $("#message").value = e.results[0][0].transcript;
-    $("#chatform").requestSubmit();
+    const transcript = e.results?.[0]?.[0]?.transcript?.trim();
+    setVoiceStatus("");
+    if (transcript) {
+      $("#message").value = transcript;
+      $("#chatform").requestSubmit();
+    }
   };
-  recognition.onend = () => $("#mic").classList.remove("on");
-  $("#mic").hidden = false;
+  recognition.onerror = (e) => {
+    setMicState(false);
+    if (e.error === "aborted") {
+      setVoiceStatus("");
+      return;
+    }
+    setVoiceStatus(VOICE_ERRORS[e.error] ?? "Voice input could not understand that. Please try again or type.");
+  };
+  recognition.onend = () => setMicState(false);
+  $("#voice-lang").onchange = () => {
+    if (listening) stopListening();
+    recognition.lang = $("#voice-lang").value;
+    setVoiceStatus(`Voice language set to ${$("#voice-lang").value === "hi-IN" ? "Hindi (hi-IN)" : "English (en-IN)"}.`);
+  };
   $("#mic").onclick = () => {
-    $("#mic").classList.add("on");
-    recognition.start();
+    if (listening) {
+      stopListening();
+      setVoiceStatus("");
+      return;
+    }
+    recognition.lang = $("#voice-lang").value;
+    setVoiceStatus(`Listening (${recognition.lang})…`);
+    setMicState(true);
+    try {
+      recognition.start();
+    } catch {
+      setMicState(false);
+      setVoiceStatus("Could not start microphone. Please try again or type your message.");
+    }
+  };
+} else {
+  $("#mic").disabled = true;
+  $("#mic").title = "Voice input is not supported in this browser";
+  $("#mic").setAttribute("aria-label", "Voice input unavailable in this browser");
+  $("#voice-lang").onchange = () => {
+    setVoiceStatus(`Voice input isn't supported here; replies can still be spoken in ${$("#voice-lang").value === "hi-IN" ? "Hindi" : "English"}.`);
   };
 }
 

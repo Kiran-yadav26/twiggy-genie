@@ -31,7 +31,10 @@ label { display:flex; flex-direction:column; gap:4px; }
 .trace { font-size:13px; color:var(--muted); border-left:2px solid var(--line); padding-left:10px; }
 .trace summary { cursor:pointer; }
 pre { font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; background:var(--bg); padding:8px; border-radius:8px; }
-#chatform { display:flex; gap:8px; align-items:center; } #message { flex:1; min-width:0; }
+#chatform { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } #message { flex:1; min-width:160px; }
+.voice-controls { display:flex; gap:6px; align-items:center; }
+.voice-controls select { padding:7px 8px; }
+.voice-status { font-size:13px; margin:6px 0 0; }
 aside { display:flex; flex-direction:column; gap:16px; overflow:auto; }
 ul { list-style:none; padding:0; margin:0; }
 li, .total { display:flex; justify-content:space-between; gap:12px; }
@@ -41,13 +44,16 @@ li, .total { display:flex; justify-content:space-between; gap:12px; }
 .badge { font-size:11px; padding:2px 8px; border-radius:99px; background:var(--soft); }
 dialog { color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:12px; width:min(440px,92vw); }
 #dialogbody, #dialogbody div:not(.checks) { display:flex; flex-direction:column; gap:10px; }
-.row { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+.row { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; flex-wrap:wrap; }
+@media (max-width: 900px) {
+  #app { grid-template-columns:minmax(0,1fr) 280px; }
+}
 @media (max-width: 760px) {
   body { height:auto; min-height:100dvh; }
-  #app { grid-template-columns:minmax(0,1fr); }
-  #log { min-height:50dvh; max-height:60dvh; }
+  #app { grid-template-columns:minmax(0,1fr); padding:12px; }
+  #log { min-height:48dvh; max-height:60dvh; }
 }
-nav { display:flex; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); justify-content:center; }
+nav { display:flex; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); justify-content:center; flex-wrap:wrap; }
 nav button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
 .view { min-height:0; }
 #view-browse, #view-orders { overflow:auto; }

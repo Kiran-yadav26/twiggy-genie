@@ -78,7 +78,7 @@ function buildServer(services: Services, userId: string): McpServer {
   server.registerTool("get_menu", {
     title: "Get menu",
     description: "Menu of one restaurant. `items` are safe to order; `blocked` lists dishes this user must not be served, with the reason.",
-    inputSchema: { restaurant_id: z.string(), diet, exclude_allergens: excludeAllergens },
+    inputSchema: { restaurant_id: z.string().min(1).max(40), diet, exclude_allergens: excludeAllergens },
     outputSchema: {
       restaurant: z.object(restaurant), deliverable: z.boolean(), items: z.array(dish),
       blocked: z.array(z.object({ dish_id: z.string(), name: z.string(), reasons: z.array(z.string()) })),
@@ -90,7 +90,7 @@ function buildServer(services: Services, userId: string): McpServer {
     title: "Add to cart",
     description: "Add a dish, or change its quantity with mode='set' (quantity 0 removes it). The cart holds one restaurant at a time.",
     inputSchema: {
-      dish_id: z.string(),
+      dish_id: z.string().min(1).max(40),
       quantity: z.number().int().min(0).max(MAX_QUANTITY).optional().describe("Default 1"),
       mode: z.enum(["add", "set"]).optional().describe("'add' (default) adds to the current quantity, 'set' replaces it"),
       replace_cart: z.boolean().optional().describe("Empty a cart from another restaurant first. Ask the user before using this."),
@@ -121,7 +121,7 @@ function buildServer(services: Services, userId: string): McpServer {
     title: "Place order",
     description: "Place the previewed order. Only call after the user has explicitly said yes to the preview.",
     inputSchema: {
-      confirmation_id: z.string().describe("From preview_order"),
+      confirmation_id: z.string().min(1).max(100).describe("From preview_order"),
       confirm_high_value: z.boolean().optional()
         .describe("Set only after the user confirmed a total above ₹2,000 a second time"),
     },
@@ -133,7 +133,7 @@ function buildServer(services: Services, userId: string): McpServer {
   server.registerTool("track_order", {
     title: "Track order",
     description: "Status of an order; the latest one if order_id is omitted.",
-    inputSchema: { order_id: z.string().optional() },
+    inputSchema: { order_id: z.string().min(1).max(100).optional() },
     outputSchema: order,
     annotations: { readOnlyHint: true },
   }, ({ order_id }) => run(() => services.orders.get(userId, order_id)));
@@ -141,7 +141,7 @@ function buildServer(services: Services, userId: string): McpServer {
   server.registerTool("cancel_order", {
     title: "Cancel order",
     description: "Cancel an order that is still PLACED or ACCEPTED.",
-    inputSchema: { order_id: z.string() },
+    inputSchema: { order_id: z.string().min(1).max(100) },
     outputSchema: order,
     annotations: { destructiveHint: true },
   }, ({ order_id }) => run(() => services.orders.cancel(userId, order_id)));

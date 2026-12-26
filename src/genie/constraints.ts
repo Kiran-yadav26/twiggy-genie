@@ -32,9 +32,9 @@ export function statedAllergens(text: string): Allergen[] {
 }
 
 export function statedDiet(text: string): Diet | undefined {
-  const t = normalize(text).replace(/\bnon[\s-]?veg(etarian)?\b/g, "");
+  const t = normalize(text).replace(/\bno\s+non[\s-]?veg(etarian)?\b/g, "only veg").replace(/\bnon[\s-]?veg(etarian)?\b/g, "");
   if (/\bjain\b/.test(t)) return "jain";
-  if (/\bvegetarian\b|\bpure veg\b|\b(i am|i'm|im|i eat only|only|main)\s+veg\b/.test(t)) return "veg";
+  if (/\bvegetarian\b|\bpure veg\b|\b(i am|i'm|im|i eat only|only|sirf|main)\s+veg\b/.test(t)) return "veg";
   if (/\beggetarian\b/.test(t)) return "eggetarian";
   return undefined;
 }
@@ -42,10 +42,10 @@ export function statedDiet(text: string): Diet | undefined {
 /** A spending limit: number, `null` when the user lifts it, `undefined` when not mentioned. */
 export function statedBudget(text: string): number | null | undefined {
   const t = normalize(text).replace(/(\d),(\d)/g, "$1$2");
-  if (/\b(no (budget|price) limit|any price|koi bhi price|budget doesn't matter)\b/.test(t)) return null;
+  if (/\b(no (budget|price)( limit)?|any price|koi bhi price|budget doesn't matter|budget hata do)\b/.test(t)) return null;
   const match =
     t.match(/\b(?:under|below|within|less than|max(?:imum)?|up ?to|budget(?: of| is)?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,6})\b(?!\s*(?:min|km))/) ??
-    t.match(/(?:₹|rs\.?\s*)?(\d{2,6})\s*(?:ke andar|se kam|or less)\b/);
+    t.match(/(?:₹|rs\.?\s*)?(\d{2,6})\s*(?:(?:rs\.?|rupees?|inr)\s*)?(?:ke andar|se kam|or less|tak)\b/);
   return match ? Number(match[1]) : undefined;
 }
 

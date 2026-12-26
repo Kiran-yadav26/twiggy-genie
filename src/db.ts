@@ -75,8 +75,13 @@ export async function createDatabase(): Promise<Database> {
 
 function postgres(connectionString: string): Database & { init?: Promise<unknown> } {
   const pool = new pg.Pool({ connectionString, max: 10 });
+  pool.on("error", (err) => console.error("Postgres pool error:", err.message));
   let ready: Promise<unknown> | undefined;
-  const init = () => (ready ??= pool.query(SCHEMA));
+  const init = () =>
+    (ready ??= pool.query(SCHEMA).catch((err) => {
+      ready = undefined;
+      throw err;
+    }));
   return {
     async query(sql, params) {
       await init();

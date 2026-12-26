@@ -22,7 +22,13 @@ function rateLimit(max: number, windowMs = 60_000) {
   const hits = new Map<string, { n: number; reset: number }>();
   return (req: Request, _res: Response, next: NextFunction) => {
     const now = Date.now();
-    if (hits.size > 10_000) hits.clear();
+    if (hits.size > 10_000) {
+      for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
+      if (hits.size > 10_000) {
+        const oldest = hits.keys().next().value;
+        if (oldest !== undefined) hits.delete(oldest);
+      }
+    }
     const key = req.ip ?? "";
     const entry = hits.get(key);
     if (!entry || entry.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
@@ -31,36 +37,78 @@ function rateLimit(max: number, windowMs = 60_000) {
   };
 }
 
-const list = (v: unknown) => (typeof v === "string" && v ? v.split(",") : undefined);
-const num = z.coerce.number().optional();
+const emptyToUndef = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+const list = (v: unknown) =>
+  typeof v === "string" && v.trim()
+    ? v.split(",").map((s) => s.trim()).filter(Boolean)
+    : undefined;
+const numOpt = (schema: z.ZodNumber) => z.preprocess(emptyToUndef, z.coerce.number().pipe(schema).optional());
 const searchQuery = z.object({
-  query: z.string().optional(), cuisine: z.string().optional(), category: z.enum(["dessert", "light"]).optional(),
-  veg_only: z.enum(["true", "false"]).transform((v) => v === "true").optional(), diet: z.enum(DIETS).optional(),
-  exclude_allergens: z.preprocess(list, z.array(z.enum(ALLERGENS)).optional()),
-  max_price: num, min_rating: num, min_spice: num, max_spice: num, max_eta_minutes: num, limit: num,
-  sort_by: z.enum(["rating", "price", "eta", "spice"]).optional(),
+  query: z.preprocess(emptyToUndef, z.string().max(100).optional()),
+  cuisine: z.preprocess(emptyToUndef, z.string().max(40).optional()),
+  category: z.preprocess(emptyToUndef, z.enum(["dessert", "light"]).optional()),
+  veg_only: z.preprocess(emptyToUndef, z.enum(["true", "false"]).transform((v) => v === "true").optional()),
+  diet: z.preprocess(emptyToUndef, z.enum(DIETS).optional()),
+  exclude_allergens: z.preprocess(list, z.array(z.enum(ALLERGENS)).max(ALLERGENS.length).optional()),
+  max_price: numOpt(z.number().finite().positive().max(1_000_000)),
+  min_rating: numOpt(z.number().finite().min(0).max(5)),
+  min_spice: numOpt(z.number().int().min(0).max(5)),
+  max_spice: numOpt(z.number().int().min(0).max(5)),
+  max_eta_minutes: numOpt(z.number().finite().positive().max(1000)),
+  limit: numOpt(z.number().int().min(1).max(50)),
+  sort_by: z.preprocess(emptyToUndef, z.enum(["rating", "price", "eta", "spice"]).optional()),
+});
+const menuQuery = z.object({
+  diet: z.preprocess(emptyToUndef, z.enum(DIETS).optional()),
+  exclude_allergens: z.preprocess(list, z.array(z.enum(ALLERGENS)).max(ALLERGENS.length).optional()),
 });
 const cartItem = z.object({
-  dish_id: z.string(), quantity: z.number().int().optional(), mode: z.enum(["add", "set"]).optional(),
+  dish_id: z.string().min(1).max(40),
+  quantity: z.number().int().optional(),
+  mode: z.enum(["add", "set"]).optional(),
   replace_cart: z.boolean().optional(),
 });
 
-export function createApp(services: Services, getModel: () => Model, selfUrl: () => string) {
+const MAX_SESSIONS = 1000;
+
+export function createApp(
+  services: Services,
+  getModel: () => Model,
+  selfUrl: () => string,
+  healthCheck?: () => Promise<boolean>,
+) {
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "100kb" }));
   app.use((_req, res, next) => {
     res.set({
-      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-      "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Permissions-Policy": "microphone=(self)",
+      "Content-Security-Policy":
+        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
     });
     next();
   });
 
-  app.all("/mcp", mcpHandler(services));
-  app.get("/healthz", (_req, res) => void res.json({ ok: true }));
+  app.all("/mcp", rateLimit(600), mcpHandler(services));
+  app.get("/healthz", async (_req, res) => {
+    if (healthCheck) {
+      try {
+        const ok = await healthCheck();
+        if (!ok) return void res.status(503).json({ ok: false });
+      } catch (e) {
+        console.error("Health check failed:", (e as Error).message);
+        return void res.status(503).json({ ok: false });
+      }
+    }
+    res.json({ ok: true });
+  });
 
   const api = express.Router();
+  api.use(rateLimit(300));
   const userId = (res: Response) => res.locals.userId as string;
   const profile = (res: Response) => services.auth.profile(userId(res));
   const auth = async (req: Request, res: Response, next: NextFunction) => {
@@ -70,8 +118,14 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
     Object.assign(res.locals, { userId: id, token });
     next();
   };
+  const cookieOpts = (req: Request) => ({
+    httpOnly: true,
+    sameSite: "strict" as const,
+    secure: req.secure,
+    path: "/",
+  });
   const startSession = (req: Request, res: Response, token: string) =>
-    res.cookie(COOKIE, token, { httpOnly: true, sameSite: "strict", secure: req.secure, maxAge: TOKEN_TTL_MS, path: "/" });
+    res.cookie(COOKIE, token, { ...cookieOpts(req), maxAge: TOKEN_TTL_MS });
 
   api.post("/auth/signup", rateLimit(10), async (req, res) => {
     const { userId: id, token } = await services.auth.signup(signupSchema.parse(req.body));
@@ -90,11 +144,29 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
   api.use(auth);
   const sessions = new Map<string, Session>();
   const busy = new Set<string>();
+  const getSession = (id: string) => {
+    let session = sessions.get(id);
+    if (!session) {
+      if (sessions.size >= MAX_SESSIONS) {
+        for (const key of sessions.keys()) {
+          if (!busy.has(key)) {
+            sessions.delete(key);
+            break;
+          }
+        }
+      }
+      session = newSession();
+    } else {
+      sessions.delete(id);
+    }
+    sessions.set(id, session);
+    return session;
+  };
 
-  api.post("/auth/logout", async (_req, res) => {
+  api.post("/auth/logout", async (req, res) => {
     await services.auth.revoke(res.locals.token);
     sessions.delete(userId(res));
-    res.clearCookie(COOKIE).json({ ok: true });
+    res.clearCookie(COOKIE, cookieOpts(req)).json({ ok: true });
   });
   api.get("/me", async (_req, res) => void res.json({ profile: await profile(res) }));
   api.put("/me", async (req, res) => {
@@ -103,12 +175,12 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
     res.json({ profile: updated });
   });
   /** A separate token to paste into Claude Desktop, Cursor or MCP Inspector. */
-  api.post("/tokens", async (_req, res) => void res.json({ token: await services.auth.issueToken(userId(res)) }));
+  api.post("/tokens", rateLimit(20), async (_req, res) => void res.json({ token: await services.auth.issueToken(userId(res)) }));
 
   api.get("/restaurants", async (req, res) =>
     void res.json(await services.catalog.search(await profile(res), searchQuery.parse(req.query))));
   api.get("/restaurants/:id/menu", async (req, res) =>
-    void res.json(await services.catalog.menu(await profile(res), String(req.params.id))));
+    void res.json(await services.catalog.menu(await profile(res), String(req.params.id), menuQuery.parse(req.query))));
   api.get("/cart", async (_req, res) => void res.json(await services.carts.get(await profile(res))));
   api.post("/cart/items", async (req, res) =>
     void res.json(await services.carts.add(await profile(res), cartItem.parse(req.body))));
@@ -118,11 +190,11 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
   });
   api.post("/cart/preview", async (req, res) =>
     void res.json(await services.carts.preview(await profile(res),
-      z.object({ max_total: z.number().positive().optional() }).parse(req.body ?? {}))));
+      z.object({ max_total: z.number().finite().positive().max(1_000_000).optional() }).parse(req.body ?? {}))));
   api.get("/orders", async (_req, res) => void res.json({ orders: await services.orders.list(userId(res)) }));
   api.get("/orders/:id", async (req, res) => void res.json(await services.orders.get(userId(res), String(req.params.id))));
-  api.post("/orders", async (req, res) => {
-    const body = z.object({ confirmation_id: z.string(), confirm_high_value: z.boolean().optional() }).parse(req.body);
+  api.post("/orders", rateLimit(30), async (req, res) => {
+    const body = z.object({ confirmation_id: z.string().min(1).max(100), confirm_high_value: z.boolean().optional() }).parse(req.body);
     res.status(201).json(await services.orders.place(await profile(res), body.confirmation_id, body));
   });
   api.post("/orders/:id/cancel", async (req, res) =>
@@ -134,14 +206,19 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
     res.write(":connected\n\n");
     const id = userId(res);
     const listener = (e: OrderEvent) => {
-      if (e.user_id === id) res.write(`data: ${JSON.stringify({ order_id: e.order_id, status: e.status })}\n\n`);
+      if (e.user_id === id && !res.writableEnded)
+        res.write(`data: ${JSON.stringify({ order_id: e.order_id, status: e.status })}\n\n`);
     };
     services.orders.events.on("status", listener);
-    const ping = setInterval(() => res.write(":ping\n\n"), 25_000);
-    res.on("close", () => {
+    const ping = setInterval(() => {
+      if (!res.writableEnded) res.write(":ping\n\n");
+    }, 25_000);
+    const cleanup = () => {
       clearInterval(ping);
       services.orders.events.off("status", listener);
-    });
+    };
+    res.on("close", cleanup);
+    res.on("error", cleanup);
   });
 
   api.post("/chat", rateLimit(30), async (req, res) => {
@@ -150,11 +227,16 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
     if (busy.has(id)) throw new AppError("BUSY", "Still working on your last message", 409);
     busy.add(id);
     res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" }).flushHeaders();
-    const send = (e: object) => void res.write(`data: ${JSON.stringify(e)}\n\n`);
+    let closed = false;
+    res.on("close", () => {
+      closed = true;
+    });
+    const send = (e: object) => {
+      if (!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(e)}\n\n`);
+    };
     let tools;
     try {
-      const session = sessions.get(id) ?? newSession();
-      sessions.set(id, session);
+      const session = getSession(id);
       tools = await connectTools(`${selfUrl()}/mcp`, res.locals.token);
       const context = { profile: await profile(res), usuals: await services.orders.usuals(id) };
       const model = getModel();
@@ -167,7 +249,7 @@ export function createApp(services: Services, getModel: () => Model, selfUrl: ()
     } finally {
       busy.delete(id);
       await tools?.close();
-      res.end();
+      if (!res.writableEnded) res.end();
     }
   });
   api.post("/chat/reset", (_req, res) => {
