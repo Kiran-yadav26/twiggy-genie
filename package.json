@@ -13,6 +13,7 @@
     "start": "node --env-file-if-exists=.env dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
+    "test:e2e": "playwright test",
     "eval": "tsx --env-file-if-exists=.env eval/run.ts"
   },
   "dependencies": {
@@ -23,6 +24,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",

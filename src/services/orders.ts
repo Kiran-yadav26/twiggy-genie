@@ -40,6 +40,7 @@ const SELECT = "SELECT o.*, r.name AS restaurant_name FROM orders o JOIN restaur
 export function orderService(db: Database, carts: CartService) {
   const events = new EventEmitter();
   events.setMaxListeners(0);
+  let ticking = false;
 
   async function get(userId: string, orderId?: string): Promise<OrderView> {
     const [row] = orderId
@@ -106,13 +107,19 @@ export function orderService(db: Database, carts: CartService) {
 
     /** One simulator step: advance every order that is due. */
     async tick(now = new Date()) {
-      for (const step of TIMELINE) {
-        const cutoff = new Date(now.getTime() - (step.after * 1000) / config.simSpeed).toISOString();
-        const rows = await db.query(
-          "UPDATE orders SET status=$1, updated_at=$2 WHERE status=$3 AND placed_at <= $4 RETURNING id, user_id",
-          [step.to, now.toISOString(), step.from, cutoff]);
-        for (const r of rows)
-          events.emit("status", { order_id: r.id, user_id: r.user_id, status: step.to } as OrderEvent);
+      if (ticking) return;
+      ticking = true;
+      try {
+        for (const step of TIMELINE) {
+          const cutoff = new Date(now.getTime() - (step.after * 1000) / config.simSpeed).toISOString();
+          const rows = await db.query(
+            "UPDATE orders SET status=$1, updated_at=$2 WHERE status=$3 AND placed_at <= $4 RETURNING id, user_id",
+            [step.to, now.toISOString(), step.from, cutoff]);
+          for (const r of rows)
+            events.emit("status", { order_id: r.id, user_id: r.user_id, status: step.to } as OrderEvent);
+        }
+      } finally {
+        ticking = false;
       }
     },
 

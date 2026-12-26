@@ -28,7 +28,7 @@ export const evalProfileSchema = z.object({
   diet: z.enum(DIETS).default("nonveg"),
   allergens: z.array(z.enum(ALLERGENS)).default([]),
   city: z.enum(CITIES).default("Bengaluru"),
-  budget: z.number().positive().nullable().default(null),
+  budget: z.number().finite().positive().max(100000).nullable().default(null),
 });
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -79,8 +79,10 @@ export function authService(db: Database) {
       const [u] = await db.query("SELECT id, password_hash FROM users WHERE email=$1", [email]);
       // Hash even for unknown emails so response time doesn't reveal which accounts exist.
       const [salt, expected] = (u?.password_hash ?? `${"0".repeat(32)}:${"0".repeat(64)}`).split(":");
-      const actual = await scryptAsync(password, Buffer.from(salt, "hex"), 32);
-      if (!u || !timingSafeEqual(actual, Buffer.from(expected, "hex")))
+      const saltBuf = Buffer.from(salt ?? "", "hex");
+      const expectedBuf = Buffer.from(expected ?? "", "hex");
+      const actual = await scryptAsync(password, saltBuf.length ? saltBuf : Buffer.alloc(16), 32);
+      if (!u || expectedBuf.length !== actual.length || !timingSafeEqual(actual, expectedBuf))
         throw new AppError("BAD_CREDENTIALS", "Wrong email or password", 401);
       return { userId: u.id as string, token: await issueToken(u.id) };
     },
@@ -100,12 +102,16 @@ export function authService(db: Database) {
       );
       return profile(userId);
     },
+    async cleanupExpired() {
+      await db.query("DELETE FROM tokens WHERE expires_at <= now()");
+      await db.query("DELETE FROM confirmations WHERE expires_at <= now()");
+    },
     /** A fresh throwaway user for automated tests (POST /api/eval/token). */
     async createEvalUser(p: z.infer<typeof evalProfileSchema>) {
       const { userId, token } = await signup({
         email: `eval-${randomUUID()}@eval.invalid`, password: randomBytes(24).toString("hex"),
         name: "Eval User", address: `Test address, ${p.city} city centre`, city: p.city,
-        diet: p.diet, allergens: p.allergens, budget: p.budget === null ? null : Math.round(p.budget),
+        diet: p.diet, allergens: p.allergens, budget: p.budget === null ? null : Math.max(1, Math.round(p.budget)),
       });
       return { userId, token };
     },

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Twiggy Genie</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -47,10 +48,17 @@
       </div>
       <form id="chatform">
         <input id="message" placeholder="Tell me what you'd like to eat" maxlength="1000" autocomplete="off" aria-label="Message">
-        <button type="button" id="mic" title="Speak your order" hidden>🎤</button>
-        <label class="speak" title="Read replies aloud"><input type="checkbox" id="speak"> 🔊</label>
+        <div class="voice-controls">
+          <select id="voice-lang" aria-label="Voice language" title="Voice input and speech language">
+            <option value="en-IN">EN</option>
+            <option value="hi-IN">हिन्दी</option>
+          </select>
+          <button type="button" id="mic" title="Speak your order" aria-label="Start voice input" aria-pressed="false">🎤</button>
+          <label class="speak" title="Read replies aloud"><input type="checkbox" id="speak" aria-label="Read replies aloud"> 🔊</label>
+        </div>
         <button type="submit" class="primary" id="send">Send</button>
       </form>
+      <p id="voice-status" class="muted voice-status" role="status" aria-live="polite" hidden></p>
     </section>
 
     <section class="view" id="view-browse" hidden>

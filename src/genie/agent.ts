@@ -128,15 +128,32 @@ export async function runTurn(opts: {
   };
 
   /** Applies what the user said to the tool arguments, whatever the model passed. */
+  const STRICTNESS: Diet[] = ["nonveg", "eggetarian", "veg", "jain"];
+  const stricterDiet = (a?: unknown, b?: Diet): Diet | undefined => {
+    const validA = typeof a === "string" && (STRICTNESS as string[]).includes(a) ? (a as Diet) : undefined;
+    if (!validA) return b;
+    if (!b) return validA;
+    return STRICTNESS.indexOf(validA) >= STRICTNESS.indexOf(b) ? validA : b;
+  };
   const guard = (name: string, args: Record<string, any>) => {
     if (["search_restaurants", "get_menu", "add_to_cart"].includes(name)) {
-      if (session.diet) args.diet = session.diet;
-      if (session.allergens.length)
-        args.exclude_allergens = [...new Set([...(args.exclude_allergens ?? []), ...session.allergens])];
+      if (session.diet) args.diet = stricterDiet(args.diet, session.diet);
+      if (session.allergens.length) {
+        const existing = Array.isArray(args.exclude_allergens)
+          ? args.exclude_allergens.filter((a: unknown) => typeof a === "string")
+          : [];
+        args.exclude_allergens = [...new Set([...existing, ...session.allergens])];
+      }
     }
     if (session.maxTotal) {
-      if (name === "search_restaurants") args.max_price = Math.min(args.max_price ?? Infinity, session.maxTotal);
-      if (name === "preview_order") args.max_total = Math.min(args.max_total ?? Infinity, session.maxTotal);
+      if (name === "search_restaurants") {
+        const existing = typeof args.max_price === "number" && Number.isFinite(args.max_price) ? args.max_price : Infinity;
+        args.max_price = Math.min(existing, session.maxTotal);
+      }
+      if (name === "preview_order") {
+        const existing = typeof args.max_total === "number" && Number.isFinite(args.max_total) ? args.max_total : Infinity;
+        args.max_total = Math.min(existing, session.maxTotal);
+      }
     }
     return args;
   };
@@ -147,7 +164,11 @@ export async function runTurn(opts: {
       session.pending = { confirmationId: data.confirmation_id, total: data.cart.total, askedTwice: false };
       emit({ type: "cart", cart: data.cart });
       say((outcome.reply ? "\n\n" : "") + renderPreview(data));
-    } else say((outcome.reply ? "\n\n" : "") + `${data.error.message}. ${data.error.code === "OVER_BUDGET" ? 'Say "any price" to remove the limit, or tell me what to change.' : "Tell me what to change."}`);
+    } else {
+      const msg = data?.error?.message ?? "Could not preview your order";
+      const code = data?.error?.code;
+      say((outcome.reply ? "\n\n" : "") + `${msg}. ${code === "OVER_BUDGET" ? 'Say "any price" to remove the limit, or tell me what to change.' : "Tell me what to change."}`);
+    }
     return ok;
   };
 
@@ -210,7 +231,9 @@ export async function runTurn(opts: {
       let result: unknown;
       let args: Record<string, any> | undefined;
       try {
-        args = JSON.parse(call.function.arguments || "{}") ?? {};
+        const parsed: unknown = JSON.parse(call.function.arguments || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, any>;
+        else result = { error: { code: "BAD_ARGUMENTS", message: "Arguments must be a JSON object" } };
       } catch {
         result = { error: { code: "BAD_ARGUMENTS", message: "Arguments were not valid JSON" } };
       }
@@ -225,7 +248,7 @@ export async function runTurn(opts: {
         } else {
           const res = await callTool(name, guard(name, args));
           result = res.data;
-          if (res.ok && name === "add_to_cart") cartChanged = res.data.items.length > 0;
+          if (res.ok && name === "add_to_cart") cartChanged = (res.data?.items?.length ?? 0) > 0;
         }
       }
       session.history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });

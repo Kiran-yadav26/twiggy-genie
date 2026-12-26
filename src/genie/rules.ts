@@ -50,9 +50,10 @@ function lastOptions(messages: ChatMessage[]): { dish_id: string; name: string }
 const RESTAURANTS = (JSON.parse(readFileSync(new URL("../../data/restaurants.json", import.meta.url), "utf8")) as { name: string }[])
   .map((r) => r.name.toLowerCase())
   .sort((a, b) => b.length - a.length);
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A restaurant the user named, including one that doesn't exist ("order from Spice House 7"). */
 const restaurantIn = (text: string) =>
-  RESTAURANTS.find((name) => new RegExp(`\\b${name}\\b`).test(text)) ??
+  RESTAURANTS.find((name) => new RegExp(`\\b${escapeRegex(name)}\\b`).test(text)) ??
   text.match(/\b(?:from|menu of|menu for) ([a-z]+ [a-z]+ \d{1,3})\b/)?.[1];
 
 const short = (name: string) => name.toLowerCase().replace(/ \(.*\)$/, "");
@@ -171,8 +172,9 @@ export function ruleModel(): Model {
         }
         if (done.length === 1) return call("get_menu", { restaurant_id: cart.restaurant_id });
         if (done.length === 2) {
+          if (done[1].error) return failed();
           const wanted = items.find((x) => !short(target.name).includes(x.query))?.query;
-          const next = done[1].data.items
+          const next = (done[1].data?.items ?? [])
             .filter((d: any) => short(d.name) !== short(target.name))
             .filter((d: any) => !wanted || short(d.name).includes(wanted))
             .filter((d: any) => !has(/less spicy|milder|not so spicy|kam (spicy|teekha)/) || d.spice_level < target.spice_level)
@@ -274,7 +276,8 @@ export function ruleModel(): Model {
         if (cart.restaurant_id) {
           if (done.length === 1) return call("get_menu", { restaurant_id: cart.restaurant_id });
           if (done.length === 2) {
-            const match = last!.data.items.filter((d: any) => d.name.toLowerCase().includes(item.query))
+            if (last!.error) return failed();
+            const match = (last!.data?.items ?? []).filter((d: any) => d.name.toLowerCase().includes(item.query))
               .sort((a: any, b: any) => b.rating - a.rating)[0];
             if (match) return call("add_to_cart", { dish_id: match.dish_id, quantity });
             return say(`${cart.restaurant_name} doesn't have a safe "${item.query}". Say "order ${item.query}" to start a new cart from another place.`);
@@ -291,7 +294,7 @@ export function ruleModel(): Model {
         const options = optionsFrom(list).map((d: any, i: number) =>
           `${i + 1}. ${d.name}: ₹${d.price}, ${d.restaurant}, ${d.eta_minutes} min`);
         if (searches.length === 1 && !browse) return calls([add(list[0].matching_dishes[0].dish_id, quantity, true)]);
-        const asked = item?.query ?? (category === "dessert" ? "desserts" : category ?? cuisine);
+        const asked = item?.query ?? (category === "dessert" ? "desserts" : category ?? cuisine ?? "that");
         const intro = searches.length > 1
           ? `I couldn't find "${asked}" in your city within your limits. Other options:`
           : "Here are some options:";

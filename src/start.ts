@@ -12,19 +12,25 @@ export async function start(port = config.port, getModel: () => Model = defaultM
   const db = await createDatabase();
   const services = createServices(db);
   let selfUrl = "";
-  const app = createApp(services, getModel, () => selfUrl);
+  const app = createApp(services, getModel, () => selfUrl, async () => {
+    await db.query("SELECT 1");
+    return true;
+  });
   const server = app.listen(port);
   await new Promise<void>((resolve, reject) => server.once("listening", resolve).once("error", reject));
   selfUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const simulator = setInterval(() => void services.orders.tick().catch(console.error), 1000);
+  const cleanup = setInterval(() => void services.auth.cleanupExpired().catch(console.error), 60 * 60 * 1000);
+  cleanup.unref();
   return {
     url: selfUrl,
     services,
     db,
     async stop() {
       clearInterval(simulator);
+      clearInterval(cleanup);
       server.closeAllConnections();
-      await new Promise((r) => server.close(r));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();
     },
   };

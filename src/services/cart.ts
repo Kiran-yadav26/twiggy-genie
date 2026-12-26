@@ -32,13 +32,18 @@ async function load(q: Queryable, userId: string) {
   return { lines, restaurant: restaurant as Restaurant | undefined, stored };
 }
 
-function view(profile: Profile, { lines, restaurant }: Awaited<ReturnType<typeof load>>) {
+function view(profile: Profile, { lines, restaurant, stored }: Awaited<ReturnType<typeof load>>) {
   const items = lines.map((l) => ({
     dish_id: l.id, name: l.name, quantity: l.quantity, unit_price: l.price,
     line_total: l.price * l.quantity, allergens: l.allergens, veg_type: l.veg_type, spice_level: l.spice_level,
   }));
   const total = items.reduce((sum, i) => sum + i.line_total, 0);
   const warnings: string[] = [];
+  const constraints = constraintsFor(profile, { diet: stored?.diet ?? undefined, exclude_allergens: stored?.allergens });
+  for (const line of lines) {
+    const reasons = violations(line, constraints);
+    if (reasons.length) warnings.push(`${line.name} is blocked: ${reasons.join(", ")}`);
+  }
   if (profile.budget && total > profile.budget) warnings.push(`Total ₹${total} is over your default budget of ₹${profile.budget}`);
   if (total > HIGH_VALUE_LIMIT) warnings.push(`Total is above ₹${HIGH_VALUE_LIMIT}: the user must confirm a second time`);
   return {

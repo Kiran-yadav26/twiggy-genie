@@ -3,3 +3,5 @@ dist/
 .env
 .pgdata/
 eval/results/
+playwright-report/
+test-results/

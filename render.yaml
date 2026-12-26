@@ -5,7 +5,19 @@ services:
     plan: free
     healthCheckPath: /healthz
     envVars:
-      - key: DATABASE_URL   # Neon or Supabase connection string (omit for an in-memory demo)
+      - key: NODE_ENV
+        value: production
+      - key: EVAL_TOKEN_ENABLED
+        value: "false"
+      - key: ENFORCE_HOURS
+        value: "false"
+      - key: SIM_SPEED
+        value: "1"
+      - key: DATABASE_URL   # Neon or Supabase connection string (required for persistent storage)
         sync: false
       - key: LLM_API_KEY    # Gemini key (or set LLM_BASE_URL / LLM_MODEL for Groq, OpenRouter)
         sync: false
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite

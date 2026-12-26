@@ -109,8 +109,17 @@ Grading reads the database, not the model's claims: every ordered or carted dish
 
 `Dockerfile` and `render.yaml` are included. On Render: New > Blueprint, pick this repo, set `DATABASE_URL` (Neon or Supabase) and `LLM_API_KEY`. Without `DATABASE_URL` data lives in memory and is lost on restart.
 
+GitHub Pages only serves static files and cannot run the Node.js backend, MCP server, or PostgreSQL database. Disable GitHub Pages or deploy the full-stack app on Render (or any Docker/Node.js host).
+
 Run a single instance: chat sessions, rate limits and live order events are held in memory.
+
+## End-to-end tests
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
 
 ## Configuration
 
-See `.env.example`. `ENFORCE_HOURS=true` also closes restaurants outside `open_hours` (IST); by default only `is_open` is used, so tests behave the same at any time of day. `EVAL_TOKEN_ENABLED=false` turns off the public test-token endpoint.
+See `.env.example`. All environment variables are validated with Zod on startup. `ENFORCE_HOURS=true` also closes restaurants outside `open_hours` (IST); by default only `is_open` is used, so tests behave the same at any time of day. `EVAL_TOKEN_ENABLED` automatically defaults to `false` when `NODE_ENV=production` (and is set to `false` in `Dockerfile` and `render.yaml`).

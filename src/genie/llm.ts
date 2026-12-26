@@ -57,31 +57,41 @@ export function openAiCompatible(opts = config.llm): Model {
       const result: Completion = { content: "", toolCalls: [], usage: { input: 0, output: 0 } };
       const calls = new Map<number, ToolCall>();
       let buffer = "";
+      const processLine = (line: string) => {
+        const data = line.startsWith("data:") ? line.slice(5).trim() : "";
+        if (!data || data === "[DONE]") return;
+        const event = JSON.parse(data);
+        if (event.error) {
+          const message = typeof event.error === "string" ? event.error : (event.error.message ?? "LLM stream error");
+          throw new Error(message);
+        }
+        if (event.usage) result.usage = { input: event.usage.prompt_tokens ?? 0, output: event.usage.completion_tokens ?? 0 };
+        const delta = event.choices?.[0]?.delta;
+        if (delta?.content) {
+          result.content += delta.content;
+          onText(delta.content);
+        }
+        for (const tc of delta?.tool_calls ?? []) {
+          const index = tc.index ?? calls.size;
+          const call = calls.get(index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
+          call.id = tc.id || call.id || `call_${index}_${Date.now()}`;
+          call.function.name += tc.function?.name ?? "";
+          call.function.arguments += tc.function?.arguments ?? "";
+          if (tc.extra_content) call.extra_content = tc.extra_content;
+          calls.set(index, call);
+        }
+      };
+
       const decoder = new TextDecoder();
       for await (const chunk of response.body) {
         buffer += decoder.decode(chunk, { stream: true });
-        const lines = buffer.split("\n");
+        const lines = buffer.split(/\r?\n/);
         buffer = lines.pop()!;
-        for (const line of lines) {
-          const data = line.startsWith("data:") ? line.slice(5).trim() : "";
-          if (!data || data === "[DONE]") continue;
-          const event = JSON.parse(data);
-          if (event.usage) result.usage = { input: event.usage.prompt_tokens ?? 0, output: event.usage.completion_tokens ?? 0 };
-          const delta = event.choices?.[0]?.delta;
-          if (delta?.content) {
-            result.content += delta.content;
-            onText(delta.content);
-          }
-          for (const tc of delta?.tool_calls ?? []) {
-            const index = tc.index ?? calls.size;
-            const call = calls.get(index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
-            call.id = tc.id || call.id || `call_${index}_${Date.now()}`;
-            call.function.name += tc.function?.name ?? "";
-            call.function.arguments += tc.function?.arguments ?? "";
-            if (tc.extra_content) call.extra_content = tc.extra_content;
-            calls.set(index, call);
-          }
-        }
+        for (const line of lines) processLine(line);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split(/\r?\n/)) processLine(line);
       }
       result.toolCalls = [...calls.values()];
       return result;
@@ -98,11 +108,16 @@ export function withFallback(primary: Model, backup: Model): Model {
     },
     async complete(messages, tools, onText) {
       if (!failed) {
+        let emitted = false;
         try {
-          return await primary.complete(messages, tools, onText);
+          return await primary.complete(messages, tools, (delta) => {
+            emitted = true;
+            onText(delta);
+          });
         } catch (e) {
           console.error("LLM failed, using the built-in fallback:", (e as Error).message);
           failed = true;
+          if (emitted) onText("\n\n");
         }
       }
       return backup.complete(messages, tools, onText);

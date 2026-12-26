@@ -59,13 +59,13 @@ export function catalogService(db: Queryable) {
       if (f.diet) constraints.diet.push(f.diet);
       const query = (f.query ?? "").toLowerCase().trim();
       const terms = query.split(/\s+/).filter(Boolean);
-      const cuisine = f.cuisine?.toLowerCase();
+      const cuisine = f.cuisine?.toLowerCase().trim() || undefined;
 
       const results = [];
       for (const r of restaurants) {
         if (!isOpen(r)) continue;
         if (cuisine && !r.cuisine.toLowerCase().includes(cuisine)) continue;
-        if (f.min_rating && round(r.rating) < f.min_rating) continue;
+        if (f.min_rating !== undefined && round(r.rating) < f.min_rating) continue;
         const matches = dishes
           .filter((d) => d.restaurant_id === r.id)
           .filter((d) => {
@@ -97,7 +97,8 @@ export function catalogService(db: Queryable) {
           return compareDishes(f.sort_by)(a.matching_dishes[0], b.matching_dishes[0]);
         return b.rating - a.rating;
       });
-      return { city: profile.city, total_matches: results.length, restaurants: results.slice(0, f.limit ?? 5) };
+      const limit = Math.min(Math.max(Math.trunc(f.limit ?? 5), 1), 50);
+      return { city: profile.city, total_matches: results.length, restaurants: results.slice(0, limit) };
     },
 
     async menu(profile: Profile, restaurantId: string, f: { diet?: Diet; exclude_allergens?: Allergen[] } = {}) {
