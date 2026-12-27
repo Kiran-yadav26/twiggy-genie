@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import pg from "pg";
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
