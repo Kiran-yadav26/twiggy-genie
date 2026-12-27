@@ -78,8 +78,11 @@ function postgres(connectionString: string): Database & { init?: Promise<unknown
   // Hosted Postgres drops idle connections; without a listener that would crash the process.
   pool.on("error", (e) => console.error("Postgres connection error:", e.message));
   let ready: Promise<unknown> | undefined;
-  // A failed first connection must be retried, not cached for the life of the process.
-  const init = () => (ready ??= pool.query(SCHEMA).catch((e) => { ready = undefined; throw e; }));
+  // CREATE TABLE IF NOT EXISTS is not safe when two instances start on an empty database
+  // at once, so they take turns. Sent as one query, this runs as a single transaction,
+  // which releases the lock. A failed attempt must be retried, not cached.
+  const init = () => (ready ??= pool.query(`SELECT pg_advisory_xact_lock(727274);\n${SCHEMA}`)
+    .catch((e) => { ready = undefined; throw e; }));
   return {
     async query(sql, params) {
       await init();

@@ -20,7 +20,10 @@ export async function start(port = config.port, getModel: () => Model = defaultM
   const server = app.listen(port);
   await new Promise<void>((resolve, reject) => server.once("listening", resolve).once("error", reject));
   selfUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const simulator = setInterval(() => void services.orders.tick().catch(console.error), 1000);
+  let tick: Promise<unknown> | undefined;
+  const simulator = setInterval(() => {
+    tick ??= services.orders.tick().catch(console.error).finally(() => (tick = undefined));
+  }, 1000);
   const cleanup = setInterval(() => void services.auth.cleanupExpired().catch(console.error), 60 * 60 * 1000);
   cleanup.unref();
   return {
@@ -36,6 +39,7 @@ export async function start(port = config.port, getModel: () => Model = defaultM
       const force = setTimeout(() => server.closeAllConnections(), graceMs);
       await closed;
       clearTimeout(force);
+      await tick; // a step still running needs the database
       await db.close();
     },
   };

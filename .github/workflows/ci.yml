@@ -41,5 +41,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npm test -- --test-concurrency=1
+      # One shared database here, so the test files must run one after another.
+      - run: npx tsx --test --test-concurrency=1 test/*.test.ts
         env: { DATABASE_URL: "postgresql://postgres:ci-only@localhost:5432/twg" }

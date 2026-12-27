@@ -12,6 +12,7 @@
 | High | A model failure mid-turn could report a false cancellation | Fallback read the other model's tool results | Fallback reads only its own |
 | High | Rate limit could be bypassed with a forged `X-Forwarded-For` | Proxy always trusted | `TRUST_PROXY`, default 0; per-account login limit |
 | High | Vulnerable `zod` 3 dependency (GHSA-mrhx-c7xc-m3w5) | Old major version | Upgraded to zod 4; `npm audit` reports 0 |
+| High | Two instances starting on an empty database could crash (found by CI) | Concurrent `CREATE TABLE` | Advisory lock around schema setup |
 | Medium | Production could start with data only in memory | No check | Refuses without `DATABASE_URL` unless `ALLOW_EPHEMERAL_DB=true` |
 | Medium | Search for one word ("biryani") could match a restaurant name instead of dishes | Loose name match | Stricter match |
 | Medium | Dishes left out of a multi-dish request were not mentioned; removing an absent dish removed something else | Missing handling | Genie says what was left out; removes nothing |
