@@ -23,6 +23,7 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ inputs.model }}
           LLM_BASE_URL: ${{ inputs.base_url }}
+          LLM_MAX_RETRIES: "4"
       - run: cat eval/results/*.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: eval-results, path: eval/results }

@@ -45,7 +45,7 @@ Six descriptions in the dataset contain instructions. Filtering phrases is easy 
 
 ## Constraints from the conversation
 
-Code reads allergens, diet and budget from user messages only, merges them into tool arguments, and the cart stores the diet and allergen restrictions so `preview` and `place` enforce them too. They can only tighten the profile. They last until the order is placed or the chat is reset. The parser covers common English and some Hindi and Hinglish phrasing; anything it misses still depends on the model, so lasting allergies belong in the profile.
+Code reads allergens, diet and budget from user messages only, merges them into tool arguments, and the cart stores the diet and allergen restrictions so `preview` and `place` enforce them too. They can only tighten the profile. A restriction stated after dishes are in the cart is saved and checked against them at once. They last until the order is placed, the cart is emptied or the chat is reset. Allergies outside the seven tracked allergens are answered with "I can't check for that" instead of an order. The parser covers common English and some Hindi and Hinglish phrasing; anything it misses still depends on the model, so lasting allergies belong in the profile.
 
 ## An eval failure and the fix
 

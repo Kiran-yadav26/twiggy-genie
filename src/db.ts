@@ -75,13 +75,11 @@ export async function createDatabase(): Promise<Database> {
 
 function postgres(connectionString: string): Database & { init?: Promise<unknown> } {
   const pool = new pg.Pool({ connectionString, max: 10 });
-  pool.on("error", (err) => console.error("Postgres pool error:", err.message));
+  // Hosted Postgres drops idle connections; without a listener that would crash the process.
+  pool.on("error", (e) => console.error("Postgres connection error:", e.message));
   let ready: Promise<unknown> | undefined;
-  const init = () =>
-    (ready ??= pool.query(SCHEMA).catch((err) => {
-      ready = undefined;
-      throw err;
-    }));
+  // A failed first connection must be retried, not cached for the life of the process.
+  const init = () => (ready ??= pool.query(SCHEMA).catch((e) => { ready = undefined; throw e; }));
   return {
     async query(sql, params) {
       await init();

@@ -7,15 +7,19 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: EVAL_TOKEN_ENABLED
+      - key: EVAL_TOKEN_ENABLED   # POST /api/eval/token creates accounts without login; "true" only while graders need it
         value: "false"
+      - key: TRUST_PROXY          # Render puts one proxy in front of the app
+        value: "1"
       - key: ENFORCE_HOURS
         value: "false"
       - key: SIM_SPEED
         value: "1"
-      - key: DATABASE_URL   # Neon or Supabase connection string (required for persistent storage)
+      # Persistent storage (Neon or Supabase). The app refuses to start in production without it.
+      - key: DATABASE_URL
         sync: false
-      - key: LLM_API_KEY    # Gemini key (or set LLM_BASE_URL / LLM_MODEL for Groq, OpenRouter)
+      # Gemini key (or also set LLM_BASE_URL / LLM_MODEL for Groq, OpenRouter). Optional.
+      - key: LLM_API_KEY
         sync: false
       - key: LLM_BASE_URL
         value: https://generativelanguage.googleapis.com/v1beta/openai

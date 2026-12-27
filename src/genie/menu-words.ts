@@ -1,5 +1,6 @@
 /** Understands dish names in free text: multiple items, quantities, and small spelling mistakes. */
 import { readFileSync } from "node:fs";
+import { withoutRestrictions } from "./constraints.js";
 
 const dishes = JSON.parse(readFileSync(new URL("../../data/dishes.json", import.meta.url), "utf8")) as { name: string }[];
 export const DISH_NAMES = [...new Set(dishes.map((d) => d.name.toLowerCase().replace(/ \((combo|large|regular|special)\)$/, "")))];
@@ -43,13 +44,29 @@ function correct(word: string): string {
 }
 
 const NUMBERS: Record<string, number> = {
-  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, dozen: 12,
-  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5,
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, dozen: 12,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, che: 6, saat: 7, aath: 8, nau: 9, hundred: 100,
 };
-export const toNumber = (word: string): number | undefined => (/^\d{1,2}$/.test(word) ? Number(word) : NUMBERS[word]);
+export const toNumber = (word: string): number | undefined => (/^\d{1,3}$/.test(word) ? Number(word) : NUMBERS[word]);
 
 export function fixSpelling(text: string): string {
   return text.replace(/[a-z]+/g, correct);
+}
+
+/** Splits off what the customer refused: the remaining text, and the refused words. */
+export function excluding(text: string): { text: string; refused: string[] } {
+  const refused: string[] = [];
+  const rest = text.replace(/\b(?:don't want|dont want|do not want|not|no|without)\s+(?:any\s+|the\s+)?((?:[a-z]+)(?:\s+[a-z]+){0,2})/g, (match, words: string) => {
+    const dishWords: string[] = [];
+    for (const w of words.split(" ")) {
+      if (!DISH_WORDS.has(w)) break;
+      dishWords.push(w);
+    }
+    if (!dishWords.length) return match;
+    refused.push(dishWords.join(" "));
+    return " , " + words.split(" ").slice(dishWords.length).join(" ");
+  });
+  return { text: rest, refused };
 }
 
 export interface Item {
@@ -60,10 +77,8 @@ export interface Item {
 /** "2 paneer butter masala and ek gulab jamun" -> two items. `text` must already be spell-fixed. */
 export function findItems(text: string): Item[] {
   // "kar do" / "de do" mean "do it", not "two".
-  // "no peanuts" or "allergic to egg" is a restriction, not a request for that food.
-  const wanted = text
-    .replace(/\b(no|without|avoid|bina|bagair|allergic to|allergy to|don't add)\s+(any\s+)?[a-z]+(\s*(,|and|or|aur)\s*(egg|peanut|soy|dairy|gluten|prawn|crab)s?)*/g, " , ")
-    .replace(/[a-z]+[\s-]+(free|allergy|allergic|ke bina|mat (dalna|dalo|daalo)|nahi chahiye|se allergy)\b/g, " , ");
+  // Restrictions and refusals are not requests: "allergic to egg", "I don't want paneer".
+  const wanted = excluding(withoutRestrictions(text)).text;
   const cleaned = wanted.replace(/\b(kar|de|mangwa|bhej|hata|laga) do\b/g, " ").replace(/\b(under|below|within) ₹? ?\d+|\d+ ?(min\w*|rs|rupees|ke andar|se kam)\b|₹ ?\d+/g, " ");
   const items: Item[] = [];
   for (const segment of cleaned.split(/,|\+|&|\b(?:and|aur|plus|also|then)\b/)) {

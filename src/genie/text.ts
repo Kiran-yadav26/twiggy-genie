@@ -19,7 +19,7 @@ const WORDS: Record<string, string> = Object.fromEntries(
   मेनू:menu रेस्टोरेंट:restaurant दिखाओ:show दिखाइए:show बताओ:show हटाओ:remove निकालो:remove खाली:empty साफ:clear खाना:food चाहिए:chahiye
   मंगाओ:order मंगवाओ:order हाँ:haan हां:haan जी:ji नहीं:nahi ठीक:theek है:hai बस:bas नमस्ते:namaste धन्यवाद:thanks
   शुक्रिया:thanks पिछला:last वही:same फिर:again दोबारा:again रीऑर्डर:reorder से:se कुछ:kuch दूसरा:second पहला:first तीसरा:third
-  मेरा:my मेरी:my मेरे:my मुझे:me मैं:i हूँ:am हूं:am सिर्फ:only केवल:only एलर्जी:allergy बिल:bill तक:tak कम:less ज्यादा:more`
+  मेरा:my मेरी:my मेरे:my मुझे:me मैं:i हूँ:am हूं:am सिर्फ:only केवल:only एलर्जी:allergy बिल:bill तक:tak कम:less ज्यादा:more मत:mat करो:karo करना:karna`
     .split(/\s+/)
     .map((pair) => pair.split(":")),
 );
@@ -29,7 +29,7 @@ const CLEAN_PHRASES = PHRASES.map(([k, v]) => [strip(k), v] as const);
 const CLEAN_WORDS = new Map(Object.entries(WORDS).map(([k, v]) => [strip(k), v]));
 
 export function normalize(text: string): string {
-  let t = strip(text.toLowerCase()).replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966));
+  let t = strip(text.toLowerCase().replace(/’/g, "'").replace(/\bkardo\b/g, "kar do")).replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x966));
   for (const [hindi, english] of CLEAN_PHRASES) t = t.replaceAll(hindi, english);
   t = t.replace(/[\u0900-\u097f]+/g, (word) => CLEAN_WORDS.get(word) ?? word);
   return t.replace(/[।!?]+/g, " ").replace(/\s+/g, " ").trim();

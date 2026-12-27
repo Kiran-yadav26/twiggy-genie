@@ -1,6 +1,9 @@
 import { defaultModel, start } from "./start.js";
 
-const app = await start();
+const app = await start(undefined, defaultModel, 8000).catch((e: Error) => {
+  console.error(e.message);
+  process.exit(1);
+});
 console.log(`Twiggy Genie on ${app.url} (MCP at /mcp, model: ${defaultModel().name})`);
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"]) {

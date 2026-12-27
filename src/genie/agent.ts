@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { HIGH_VALUE_LIMIT } from "../config.js";
 import type { Allergen, Diet, Profile } from "../domain/types.js";
-import { isNo, isYes, statedAllergens, statedBudget, statedDiet } from "./constraints.js";
+import { isNegatedAction, isNo, isYes, statedAllergens, statedBudget, statedDiet, unknownAllergy } from "./constraints.js";
 import type { ChatMessage, Model, ToolSpec } from "./llm.js";
 
 const MAX_STEPS = 8;
@@ -136,7 +136,7 @@ export async function runTurn(opts: {
     return STRICTNESS.indexOf(validA) >= STRICTNESS.indexOf(b) ? validA : b;
   };
   const guard = (name: string, args: Record<string, any>) => {
-    if (["search_restaurants", "get_menu", "add_to_cart"].includes(name)) {
+    if (["search_restaurants", "get_menu", "add_to_cart", "preview_order"].includes(name)) {
       if (session.diet) args.diet = stricterDiet(args.diet, session.diet);
       if (session.allergens.length) {
         const existing = Array.isArray(args.exclude_allergens)
@@ -172,11 +172,33 @@ export async function runTurn(opts: {
     return ok;
   };
 
-  session.allergens = [...new Set([...session.allergens, ...statedAllergens(text)])];
-  session.diet = statedDiet(text) ?? session.diet;
+  const heard = statedAllergens(text).filter((a) => !session.allergens.includes(a));
+  const diet = statedDiet(text);
+  const tightened = heard.length > 0 || (diet !== undefined && diet !== session.diet);
+  session.allergens = [...session.allergens, ...heard];
+  session.diet = diet ?? session.diet;
   const budget = statedBudget(text);
   if (budget !== undefined) session.maxTotal = budget ?? undefined;
   session.history.push({ role: "user", content: text });
+
+  if (unknownAllergy(text)) {
+    session.pending = undefined;
+    say("I can only filter these allergens: peanut, tree nut, dairy, gluten, egg, soy and shellfish. I can't check for that one, so I haven't added anything. Please check with the restaurant.");
+    return finish();
+  }
+
+  // A restriction that arrives after dishes are in the cart must apply to them too.
+  if (tightened) {
+    const { ok, data } = await callTool("view_cart", {});
+    if (ok && data.items.length) {
+      const checked = await callTool("preview_order", guard("preview_order", {}));
+      if (!checked.ok && checked.data.error.code === "UNSAFE_DISH") {
+        session.pending = undefined;
+        say(`${checked.data.error.message}. It's still in your cart, so I can't order it. Say "clear my cart" or remove that dish.`);
+        return finish();
+      }
+    }
+  }
 
   // Confirmation is handled entirely here: no model output can place an order.
   const pending = session.pending;
@@ -201,8 +223,9 @@ export async function runTurn(opts: {
     }
     return finish();
   }
-  if (pending && isNo(text)) {
-    say("Okay, I haven't ordered anything. Your cart is still there if you want to change it.");
+  if (pending && (isNo(text) || isNegatedAction(text) || /\bcancel\b|कैंसल|कैंसिल/i.test(text))) {
+    say("Okay, I haven't ordered anything. Your cart is still there if you want to change it." +
+      (/\border\b/i.test(text) && /cancel/i.test(text) ? " If you meant an order you placed earlier, say \"cancel my order\" again." : ""));
     return finish();
   }
 
@@ -240,7 +263,7 @@ export async function runTurn(opts: {
       if (args) {
         if (!specs.some((s) => s.function.name === name))
           result = { error: { code: "NOT_ALLOWED", message: `${name} is not available to you` } };
-        else if (name === "cancel_order" && !/cancel|कैंसल|कैंसिल|रद्द/i.test(text))
+        else if (name === "cancel_order" && (isNegatedAction(text) || !/cancel|कैंसल|कैंसिल|रद्द/i.test(text)))
           result = { error: { code: "NOT_ALLOWED", message: "The user did not ask to cancel" } };
         else if (name === "preview_order") {
           previewed = true;

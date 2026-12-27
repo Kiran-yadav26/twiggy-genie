@@ -30,6 +30,9 @@ export default defineConfig({
       NODE_ENV: "test",
       EVAL_TOKEN_ENABLED: "false",
       SIM_SPEED: "1",
+      LLM_API_KEY: "",
+      DATABASE_URL: "",
+      RATE_LIMIT_SCALE: "100",
     },
   },
 });

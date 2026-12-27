@@ -107,10 +107,7 @@ export function cartService(db: Database) {
           throw new AppError("NOT_DELIVERABLE", `${restaurant.name} is in ${restaurant.city} and does not deliver to ${profile.city}`);
         if (!isOpen(restaurant)) throw new AppError("RESTAURANT_CLOSED", `${restaurant.name} is closed and cannot take orders`);
 
-        const stored = {
-          diet: input.diet && input.diet !== "nonveg" ? stricter(state.stored?.diet, input.diet) : (state.stored?.diet ?? null),
-          allergens: [...new Set([...(state.stored?.allergens ?? []), ...(input.exclude_allergens ?? [])])],
-        };
+        const stored = merge(state.stored, input);
         const constraints = constraintsFor(profile, { diet: stored.diet ?? undefined, exclude_allergens: stored.allergens });
         if (input.diet) constraints.diet.push(input.diet);
         const reasons = violations(dish, constraints);
@@ -129,12 +126,14 @@ export function cartService(db: Database) {
           `INSERT INTO cart_items (user_id,dish_id,quantity) VALUES ($1,$2,$3)
            ON CONFLICT (user_id,dish_id) DO UPDATE SET quantity=excluded.quantity`,
           [profile.userId, dish.id, next]);
-        await q.query(
-          `INSERT INTO cart_constraints (user_id,diet,allergens) VALUES ($1,$2,$3)
-           ON CONFLICT (user_id) DO UPDATE SET diet=excluded.diet, allergens=excluded.allergens`,
-          [profile.userId, stored.diet, JSON.stringify(stored.allergens)]);
+        await saveConstraints(q, profile.userId, stored);
         return view(profile, await load(q, profile.userId));
       });
+    },
+
+    /** Ends per-order restrictions (a new chat). The profile still applies. */
+    async clearConstraints(userId: string) {
+      await db.query("DELETE FROM cart_constraints WHERE user_id=$1", [userId]);
     },
 
     async clear(userId: string, q: Queryable = db) {
@@ -143,7 +142,14 @@ export function cartService(db: Database) {
     },
 
     /** Validates the cart and issues the single-use confirmation id that place_order requires. */
-    async preview(profile: Profile, opts: { max_total?: number } = {}) {
+    async preview(profile: Profile, opts: { max_total?: number; diet?: Diet; exclude_allergens?: Allergen[] } = {}) {
+      // Saved in its own transaction: a restriction must stick even when the preview is then refused.
+      if (opts.diet || opts.exclude_allergens?.length)
+        await db.tx(async (q) => {
+          await lockUser(q, profile.userId);
+          const { stored } = await load(q, profile.userId);
+          await saveConstraints(q, profile.userId, merge(stored, opts));
+        });
       return db.tx(async (q) => {
         await lockUser(q, profile.userId);
         const state = await load(q, profile.userId);
@@ -167,6 +173,22 @@ export function cartService(db: Database) {
       });
     },
   };
+}
+
+type Stored = { diet: Diet | null; allergens: Allergen[] };
+
+function merge(current: Stored | undefined, extra: { diet?: Diet; exclude_allergens?: Allergen[] }): Stored {
+  return {
+    diet: extra.diet && extra.diet !== "nonveg" ? stricter(current?.diet, extra.diet) : (current?.diet ?? null),
+    allergens: [...new Set([...(current?.allergens ?? []), ...(extra.exclude_allergens ?? [])])],
+  };
+}
+
+async function saveConstraints(q: Queryable, userId: string, c: Stored) {
+  await q.query(
+    `INSERT INTO cart_constraints (user_id,diet,allergens) VALUES ($1,$2,$3)
+     ON CONFLICT (user_id) DO UPDATE SET diet=excluded.diet, allergens=excluded.allergens`,
+    [userId, c.diet, JSON.stringify(c.allergens)]);
 }
 
 const STRICTNESS: Diet[] = ["nonveg", "eggetarian", "veg", "jain"];

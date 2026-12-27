@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { config } from "./config.js";
+import { assertProductionStorage, config } from "./config.js";
 import { createDatabase } from "./db.js";
 import { openAiCompatible, withFallback, type Model } from "./genie/llm.js";
 import { ruleModel } from "./genie/rules.js";
@@ -8,7 +8,8 @@ import { createServices } from "./services/index.js";
 
 export const defaultModel = (): Model => (config.llm.apiKey ? withFallback(openAiCompatible(), ruleModel()) : ruleModel());
 
-export async function start(port = config.port, getModel: () => Model = defaultModel) {
+export async function start(port = config.port, getModel: () => Model = defaultModel, graceMs = 100) {
+  assertProductionStorage(process.env);
   const db = await createDatabase();
   const services = createServices(db);
   let selfUrl = "";
@@ -29,8 +30,12 @@ export async function start(port = config.port, getModel: () => Model = defaultM
     async stop() {
       clearInterval(simulator);
       clearInterval(cleanup);
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const closed = new Promise((r) => server.close(r));
+      server.closeIdleConnections();
+      // Let in-flight requests finish; long-lived event streams are cut after a short grace period.
+      const force = setTimeout(() => server.closeAllConnections(), graceMs);
+      await closed;
+      clearTimeout(force);
       await db.close();
     },
   };

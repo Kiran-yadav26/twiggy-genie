@@ -44,9 +44,9 @@ export function openAiCompatible(opts = config.llm): Model {
           signal: AbortSignal.timeout(60_000),
         });
         // Free tiers rate-limit aggressively; back off and retry.
-        if ((response.status === 429 || response.status >= 500) && attempt < 4) {
-          const wait = Number(response.headers.get("retry-after")) || 5 * (attempt + 1);
-          await new Promise((r) => setTimeout(r, Math.min(wait, 60) * 1000));
+        if ((response.status === 429 || response.status >= 500) && attempt < opts.maxRetries) {
+          const wait = Number(response.headers.get("retry-after")) || 2 * (attempt + 1);
+          await new Promise((r) => setTimeout(r, Math.min(wait, opts.maxRetries > 1 ? 60 : 5) * 1000));
           continue;
         }
         break;

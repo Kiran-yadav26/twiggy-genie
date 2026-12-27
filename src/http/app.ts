@@ -18,7 +18,7 @@ function tokenFrom(req: Request): string | undefined {
 }
 
 /** Small fixed-window limiter; enough for a single instance. */
-function rateLimit(max: number, windowMs = 60_000) {
+function rateLimit(max: number, key: (req: Request) => string = (req) => req.ip ?? "", windowMs = 60_000) {
   const hits = new Map<string, { n: number; reset: number }>();
   return (req: Request, _res: Response, next: NextFunction) => {
     const now = Date.now();
@@ -29,10 +29,10 @@ function rateLimit(max: number, windowMs = 60_000) {
         if (oldest !== undefined) hits.delete(oldest);
       }
     }
-    const key = req.ip ?? "";
-    const entry = hits.get(key);
-    if (!entry || entry.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
-    else if (++entry.n > max) throw new AppError("RATE_LIMITED", "Too many requests, try again in a minute", 429);
+    const id = key(req);
+    const entry = hits.get(id);
+    if (!entry || entry.reset < now) hits.set(id, { n: 1, reset: now + windowMs });
+    else if (++entry.n > max * config.rateLimitScale) throw new AppError("RATE_LIMITED", "Too many requests, try again in a minute", 429);
     next();
   };
 }
@@ -79,7 +79,8 @@ export function createApp(
 ) {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", 1);
+  // Only behind a known proxy: otherwise X-Forwarded-For would let a client pick its own IP.
+  app.set("trust proxy", config.trustProxy);
   app.use(express.json({ limit: "100kb" }));
   app.use((_req, res, next) => {
     res.set({
@@ -131,7 +132,8 @@ export function createApp(
     const { userId: id, token } = await services.auth.signup(signupSchema.parse(req.body));
     startSession(req, res, token).status(201).json({ profile: await services.auth.profile(id), token });
   });
-  api.post("/auth/login", rateLimit(10), async (req, res) => {
+  const perAccount = rateLimit(10, (req) => String(req.body?.email ?? "").trim().toLowerCase());
+  api.post("/auth/login", rateLimit(30), perAccount, async (req, res) => {
     const { userId: id, token } = await services.auth.login(loginSchema.parse(req.body));
     startSession(req, res, token).json({ profile: await services.auth.profile(id), token });
   });
@@ -139,6 +141,13 @@ export function createApp(
     if (!config.evalTokenEnabled) throw new AppError("NOT_FOUND", "Not found", 404);
     const { token } = await services.auth.createEvalUser(evalProfileSchema.parse(req.body ?? {}));
     res.json({ token });
+  });
+
+  /** Lets the page ask "am I logged in?" without a 401 on every first visit. */
+  api.get("/session", async (req, res) => {
+    const token = tokenFrom(req);
+    const id = token ? await services.auth.authenticate(token) : null;
+    res.json({ profile: id ? await services.auth.profile(id) : null });
   });
 
   api.use(auth);
@@ -252,8 +261,9 @@ export function createApp(
       if (!res.writableEnded) res.end();
     }
   });
-  api.post("/chat/reset", (_req, res) => {
+  api.post("/chat/reset", async (_req, res) => {
     sessions.delete(userId(res));
+    await services.carts.clearConstraints(userId(res));
     res.json({ ok: true });
   });
 

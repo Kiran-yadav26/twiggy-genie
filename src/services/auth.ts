@@ -84,6 +84,7 @@ export function authService(db: Database) {
       const actual = await scryptAsync(password, saltBuf.length ? saltBuf : Buffer.alloc(16), 32);
       if (!u || expectedBuf.length !== actual.length || !timingSafeEqual(actual, expectedBuf))
         throw new AppError("BAD_CREDENTIALS", "Wrong email or password", 401);
+      await db.query("DELETE FROM tokens WHERE user_id=$1 AND expires_at <= now()", [u.id]);
       return { userId: u.id as string, token: await issueToken(u.id) };
     },
     async authenticate(token: string): Promise<string | null> {

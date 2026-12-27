@@ -110,7 +110,10 @@ function buildServer(services: Services, userId: string): McpServer {
   server.registerTool("preview_order", {
     title: "Preview order",
     description: "Validate the cart and get a confirmation_id (valid 5 minutes, single use). Show the preview to the user and wait for their yes before place_order.",
-    inputSchema: { max_total: z.number().positive().optional().describe("Fail if the total is over the limit the user gave") },
+    inputSchema: {
+      max_total: z.number().positive().optional().describe("Fail if the total is over the limit the user gave"),
+      diet, exclude_allergens: excludeAllergens,
+    },
     outputSchema: {
       confirmation_id: z.string(), expires_at: z.string(), requires_high_value_confirmation: z.boolean(),
       cart: z.object(cart),

@@ -73,7 +73,7 @@ export function catalogService(db: Queryable) {
             // "chicken biryani" match a chicken curry at a biryani restaurant.
             const name = d.name.toLowerCase();
             return (
-              (terms.every((t) => name.includes(t)) || r.name.toLowerCase().includes(query)) &&
+              (terms.every((t) => name.includes(t)) || namesRestaurant(query, r.name)) &&
               (!f.category || CATEGORIES[f.category].test(d.name)) &&
               (f.max_price === undefined || d.price <= f.max_price) &&
               (f.min_spice === undefined || d.spice_level >= f.min_spice) &&
@@ -116,6 +116,12 @@ export function catalogService(db: Queryable) {
       return { restaurant: restaurantView(r), deliverable: r.city === profile.city, items, blocked };
     },
   };
+}
+
+/** One word such as "biryani" is a dish, even though a restaurant is called "Biryani Express 31". */
+function namesRestaurant(query: string, restaurant: string): boolean {
+  const name = restaurant.toLowerCase();
+  return query.includes(name) || (query.includes(" ") && name.startsWith(query));
 }
 
 function compareDishes(sort: SearchFilters["sort_by"]) {

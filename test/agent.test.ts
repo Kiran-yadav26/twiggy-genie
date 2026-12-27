@@ -88,7 +88,7 @@ test("a hijacked model cannot order or break a restriction the user stated", asy
   const vada = await findDish(app, "Bengaluru", "Vada Pav");
   const unsafe = await chat({}, hostileModel(vada.id));
   const turn = await unsafe.say("a snack, no peanuts");
-  assert.equal(turn.toolCalls[0].ok, false);
+  assert.equal(turn.toolCalls.find((t) => t.name === "add_to_cart")!.ok, false);
   assert.equal((await unsafe.orders()).length, 0);
 
   const eager = await chat({}, hostileModel("D0001"));

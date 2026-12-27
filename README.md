@@ -1,5 +1,9 @@
 # Twiggy Genie
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Kiran-yadav26/twiggy-genie)
+
+**Live site:** not deployed yet. Use the button above (needs a free [Render](https://render.com) account and a [Neon](https://neon.tech) database), then put the URL here.
+
 Order food from Twiggy by talking to it, from Genie (Twiggy's web agent) or from any MCP client.
 
 - **Commerce API**: auth, profiles, search with filters and ETA, menus, carts, orders, an order simulator
@@ -16,7 +20,8 @@ Needs Node 22.9 or newer.
 ```bash
 npm install
 npm run dev            # http://localhost:3000, seeds itself from data/
-npm test
+npm test               # unit and API tests
+npm run test:e2e       # browser tests (first: npx playwright install chromium)
 ```
 
 With no configuration Genie uses a **built-in parser instead of an LLM**. It handles common requests (several dishes at once, typos, cart edits, menus, reorder, tracking, cancelling) but not every phrasing.
@@ -32,6 +37,8 @@ curl -s -X POST http://localhost:3000/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 # {"token":"twg_..."}
 ```
+
+This endpoint is **on in development and off in production**. If automated graders need it on a deployed server, set `EVAL_TOKEN_ENABLED=true` there, and set it back afterwards.
 
 `diet` is `veg`, `jain`, `eggetarian` or `nonveg`. Each call creates a fresh user. You can also sign up in the web app and click **MCP token**.
 
@@ -90,8 +97,8 @@ Or on GitHub: add the secret `LLM_API_KEY`, then run the **Evals** workflow.
 | Task success | 40/40 (100.0%) |
 | Of which impossible in the dataset (correct answer: order nothing) | 6 |
 | Constraint violations | 0 |
-| Average tool calls | 2.65 |
-| Latency p50 / p95 | 90 ms / 116 ms |
+| Average tool calls | 3.08 |
+| Latency p50 / p95 | 92 ms / 168 ms |
 | Tokens in / out | 0 / 0 |
 | Cost (USD, at configured prices) | 0 (no LLM) |
 
@@ -107,9 +114,9 @@ Grading reads the database, not the model's claims: every ordered or carted dish
 
 ## Deploy
 
-`Dockerfile` and `render.yaml` are included. On Render: New > Blueprint, pick this repo, set `DATABASE_URL` (Neon or Supabase) and `LLM_API_KEY`. Without `DATABASE_URL` data lives in memory and is lost on restart.
+`Dockerfile` and `render.yaml` are included. On Render: New > Blueprint, pick this repo, set `DATABASE_URL` (Neon or Supabase) and, optionally, `LLM_API_KEY`. Production refuses to start without a database unless `ALLOW_EPHEMERAL_DB=true`.
 
-GitHub Pages only serves static files and cannot run the Node.js backend, MCP server, or PostgreSQL database. Disable GitHub Pages or deploy the full-stack app on Render (or any Docker/Node.js host).
+GitHub Pages cannot run this app: it only serves static files. If Pages is enabled for the repository, turn it off under Settings > Pages.
 
 Run a single instance: chat sessions, rate limits and live order events are held in memory.
 
@@ -120,6 +127,10 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
+## Voice
+
+Voice input uses the browser's speech recognition (Chrome, Edge, Safari) with English (India) or Hindi. It needs HTTPS or localhost and microphone permission. Where it isn't available, typing works as usual.
+
 ## Configuration
 
-See `.env.example`. All environment variables are validated with Zod on startup. `ENFORCE_HOURS=true` also closes restaurants outside `open_hours` (IST); by default only `is_open` is used, so tests behave the same at any time of day. `EVAL_TOKEN_ENABLED` automatically defaults to `false` when `NODE_ENV=production` (and is set to `false` in `Dockerfile` and `render.yaml`).
+See `.env.example`. Values are validated at startup and a bad one stops the server with the variable's name. `ENFORCE_HOURS=true` also closes restaurants outside `open_hours` (IST); by default only `is_open` is used, so tests behave the same at any time of day. `EVAL_TOKEN_ENABLED` defaults to `false` when `NODE_ENV=production`, and `Dockerfile` and `render.yaml` set it to `false`.

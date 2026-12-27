@@ -106,6 +106,8 @@ function signedOut() {
   events?.close();
   events = null;
   setAuthMode(false);
+  // Nothing from this account may still be on screen when someone else logs in.
+  for (const id of ["#log", "#cart", "#results", "#orders"]) $(id)?.replaceChildren();
   $("#auth").hidden = false;
   $("#app").hidden = true;
   $("#userbar").hidden = true;
@@ -566,4 +568,8 @@ if (Recognition) {
   };
 }
 
-api("/me").then((d) => signedIn(d.profile)).catch(signedOut);
+// /session answers 200 either way, so a first visit doesn't log a 401 in the console.
+api("/session").then((d) => (d.profile ? signedIn(d.profile) : signedOut())).catch((err) => {
+  signedOut();
+  $("#autherror").textContent = err.message;
+});

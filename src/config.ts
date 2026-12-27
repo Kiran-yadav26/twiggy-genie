@@ -73,6 +73,10 @@ const envSchema = z.object({
   ENFORCE_HOURS: boolFlag(false),
   SIM_SPEED: numericEnv(1, { gt: 0, max: 10000 }),
   EVAL_TOKEN_ENABLED: z.string().optional(),
+  ALLOW_EPHEMERAL_DB: boolFlag(false),
+  LLM_MAX_RETRIES: numericEnv(1, { int: true, min: 0, max: 6 }),
+  RATE_LIMIT_SCALE: numericEnv(1, { gt: 0, max: 1000 }),
+  TRUST_PROXY: numericEnv(0, { int: true, min: 0, max: 5 }),
 });
 
 export function parseEnv(env: Record<string, string | undefined>) {
@@ -103,11 +107,22 @@ export function parseEnv(env: Record<string, string | undefined>) {
       model: e.LLM_MODEL,
       priceIn: e.LLM_PRICE_IN,
       priceOut: e.LLM_PRICE_OUT,
+      maxRetries: e.LLM_MAX_RETRIES,
     },
     enforceHours: e.ENFORCE_HOURS,
     simSpeed: e.SIM_SPEED,
     evalTokenEnabled,
+    allowEphemeralDb: e.ALLOW_EPHEMERAL_DB,
+    trustProxy: e.TRUST_PROXY,
+    rateLimitScale: e.RATE_LIMIT_SCALE,
   };
+}
+
+/** Called at server start: a production deploy must not silently keep its data in memory. */
+export function assertProductionStorage(env: Record<string, string | undefined>) {
+  const c = parseEnv(env);
+  if (c.isProduction && !c.databaseUrl && !c.pgliteDir && !c.allowEphemeralDb)
+    throw new Error("Invalid environment configuration: set DATABASE_URL in production (or ALLOW_EPHEMERAL_DB=true for a throwaway demo)");
 }
 
 export const config = parseEnv(process.env);
