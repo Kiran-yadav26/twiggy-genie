@@ -59,7 +59,8 @@ export async function lockUser(q: Queryable, userId: string): Promise<void> {
 async function seed(db: Database): Promise<void> {
   const [{ count }] = await db.query<{ count: string }>("SELECT count(*) FROM dishes");
   if (Number(count) > 0) return;
-  const read = (f: string) => readFileSync(new URL(`../data/${f}`, import.meta.url), "utf8");
+  const read = (f: string) =>
+    readFileSync(resolve(process.cwd(), "data", f), "utf8");
   await db.tx(async (q) => {
     await q.query(
       "INSERT INTO restaurants SELECT * FROM json_populate_recordset(NULL::restaurants, $1::json) ON CONFLICT DO NOTHING",
