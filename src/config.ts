@@ -76,7 +76,7 @@ const envSchema = z.object({
   ALLOW_EPHEMERAL_DB: boolFlag(false),
   LLM_MAX_RETRIES: numericEnv(1, { int: true, min: 0, max: 6 }),
   RATE_LIMIT_SCALE: numericEnv(1, { gt: 0, max: 1000 }),
-  TRUST_PROXY: numericEnv(0, { int: true, min: 0, max: 5 }),
+  TRUST_PROXY: numericEnv(-1, { int: true, min: 0, max: 5 }),
 });
 
 export function parseEnv(env: Record<string, string | undefined>) {
@@ -113,7 +113,8 @@ export function parseEnv(env: Record<string, string | undefined>) {
     simSpeed: e.SIM_SPEED,
     evalTokenEnabled,
     allowEphemeralDb: e.ALLOW_EPHEMERAL_DB,
-    trustProxy: e.TRUST_PROXY,
+    // Vercel always puts its own proxy in front and overwrites X-Forwarded-For.
+    trustProxy: e.TRUST_PROXY >= 0 ? e.TRUST_PROXY : env.VERCEL ? 1 : 0,
     rateLimitScale: e.RATE_LIMIT_SCALE,
   };
 }

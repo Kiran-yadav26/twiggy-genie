@@ -1,3 +1,4 @@
+import type { Express } from "express";
 import type { AddressInfo } from "node:net";
 import { assertProductionStorage, config } from "./config.js";
 import { createDatabase } from "./db.js";
@@ -8,7 +9,7 @@ import { createServices } from "./services/index.js";
 
 export const defaultModel = (): Model => (config.llm.apiKey ? withFallback(openAiCompatible(), ruleModel()) : ruleModel());
 
-export async function start(port = config.port, getModel: () => Model = defaultModel, graceMs = 100) {
+export async function start(port = config.port, getModel: () => Model = defaultModel, graceMs = 100, instance?: Express) {
   assertProductionStorage(process.env);
   const db = await createDatabase();
   const services = createServices(db);
@@ -16,7 +17,7 @@ export async function start(port = config.port, getModel: () => Model = defaultM
   const app = createApp(services, getModel, () => selfUrl, async () => {
     await db.query("SELECT 1");
     return true;
-  });
+  }, { app: instance });
   const server = app.listen(port);
   await new Promise<void>((resolve, reject) => server.once("listening", resolve).once("error", reject));
   selfUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

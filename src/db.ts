@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS cart_items (
 CREATE TABLE IF NOT EXISTS cart_constraints (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   diet TEXT, allergens JSONB NOT NULL DEFAULT '[]');
+-- Genie's conversation, kept here only where requests can reach different instances.
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  data TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS confirmations (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   snapshot TEXT NOT NULL, total INT NOT NULL, max_total INT, expires_at TIMESTAMPTZ NOT NULL, used_at TIMESTAMPTZ);
@@ -71,6 +75,17 @@ export async function createDatabase(): Promise<Database> {
   const db = config.databaseUrl ? postgres(config.databaseUrl) : await embedded(config.pgliteDir);
   await seed(db);
   return db;
+}
+
+/** Connects on first use. A failed attempt is retried by the next request, not cached. */
+export function lazyDatabase(create: () => Promise<Database>): Database {
+  let opening: Promise<Database> | undefined;
+  const open = () => (opening ??= create().catch((e) => { opening = undefined; throw e; }));
+  return {
+    query: async (sql, params) => (await open()).query(sql, params),
+    tx: async (fn) => (await open()).tx(fn),
+    close: async () => (await opening)?.close(),
+  };
 }
 
 function postgres(connectionString: string): Database & { init?: Promise<unknown> } {

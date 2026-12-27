@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { HIGH_VALUE_LIMIT } from "../config.js";
 import type { Allergen, Diet, Profile } from "../domain/types.js";
 import { isNegatedAction, isNo, isYes, statedAllergens, statedBudget, statedDiet, unknownAllergy } from "./constraints.js";
@@ -34,12 +35,16 @@ export interface TurnContext {
   usuals: { dish_id: string; name: string; restaurant_name: string; times: number }[];
 }
 
-export async function connectTools(mcpUrl: string, token: string): Promise<Client> {
+export async function connectClient(transport: Transport): Promise<Client> {
   const client = new Client({ name: "genie", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), {
+  await client.connect(transport);
+  return client;
+}
+
+export function connectTools(mcpUrl: string, token: string): Promise<Client> {
+  return connectClient(new StreamableHTTPClientTransport(new URL(mcpUrl), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   }));
-  return client;
 }
 
 function systemPrompt({ profile, usuals }: TurnContext, session: Session): string {

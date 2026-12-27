@@ -1,11 +1,13 @@
-import express, { type NextFunction, type Request, type Response } from "express";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z, ZodError } from "zod";
 import { config, TOKEN_TTL_MS } from "../config.js";
 import { ALLERGENS, AppError, DIETS } from "../domain/types.js";
-import { connectTools, newSession, runTurn, type Session } from "../genie/agent.js";
+import { connectClient, connectTools, runTurn } from "../genie/agent.js";
 import type { Model } from "../genie/llm.js";
-import { mcpHandler } from "../mcp/server.js";
+import { databaseSessions, memorySessions } from "../genie/sessions.js";
+import { inProcessTransport, mcpHandler } from "../mcp/server.js";
 import { evalProfileSchema, loginSchema, profileUpdateSchema, signupSchema } from "../services/auth.js";
 import type { Services } from "../services/index.js";
 import type { OrderEvent } from "../services/orders.js";
@@ -69,15 +71,23 @@ const cartItem = z.object({
   replace_cart: z.boolean().optional(),
 });
 
-const MAX_SESSIONS = 1000;
+/** Shorter than the host's function limit; the browser's EventSource reconnects. */
+const SERVERLESS_STREAM_MS = 240_000;
+
+export interface AppOptions {
+  /** The Express instance to configure, when the entry point owns it. */
+  app?: Express;
+  /** No port, timers or shared memory: see serverless.ts. */
+  serverless?: boolean;
+}
 
 export function createApp(
   services: Services,
   getModel: () => Model,
   selfUrl: () => string,
   healthCheck?: () => Promise<boolean>,
+  { app = express(), serverless = false }: AppOptions = {},
 ) {
-  const app = express();
   app.disable("x-powered-by");
   // Only behind a known proxy: otherwise X-Forwarded-For would let a client pick its own IP.
   app.set("trust proxy", config.trustProxy);
@@ -93,6 +103,28 @@ export function createApp(
     });
     next();
   });
+
+  if (serverless) {
+    // Nothing runs between requests, so orders are moved along whenever someone asks for anything.
+    let lastTick = 0;
+    let lastCleanup = 0;
+    app.use(["/api", "/mcp"], async (_req, _res, next) => {
+      const now = Date.now();
+      try {
+        if (now - lastTick >= 1000) {
+          lastTick = now;
+          await services.orders.tick();
+        }
+        if (now - lastCleanup >= 60 * 60 * 1000) {
+          lastCleanup = now;
+          await services.auth.cleanupExpired();
+        }
+      } catch (e) {
+        console.error("Background step failed:", (e as Error).message); // the request itself decides what to report
+      }
+      next();
+    });
+  }
 
   app.all("/mcp", rateLimit(600), mcpHandler(services));
   app.get("/healthz", async (_req, res) => {
@@ -151,36 +183,18 @@ export function createApp(
   });
 
   api.use(auth);
-  const sessions = new Map<string, Session>();
+  const sessions = serverless ? databaseSessions(services.db) : memorySessions();
   const busy = new Set<string>();
-  const getSession = (id: string) => {
-    let session = sessions.get(id);
-    if (!session) {
-      if (sessions.size >= MAX_SESSIONS) {
-        for (const key of sessions.keys()) {
-          if (!busy.has(key)) {
-            sessions.delete(key);
-            break;
-          }
-        }
-      }
-      session = newSession();
-    } else {
-      sessions.delete(id);
-    }
-    sessions.set(id, session);
-    return session;
-  };
 
   api.post("/auth/logout", async (req, res) => {
     await services.auth.revoke(res.locals.token);
-    sessions.delete(userId(res));
+    await sessions.delete(userId(res));
     res.clearCookie(COOKIE, cookieOpts(req)).json({ ok: true });
   });
   api.get("/me", async (_req, res) => void res.json({ profile: await profile(res) }));
   api.put("/me", async (req, res) => {
     const updated = await services.auth.updateProfile(userId(res), profileUpdateSchema.parse(req.body));
-    sessions.delete(userId(res));
+    await sessions.delete(userId(res));
     res.json({ profile: updated });
   });
   /** A separate token to paste into Claude Desktop, Cursor or MCP Inspector. */
@@ -214,21 +228,55 @@ export function createApp(
     res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" }).flushHeaders();
     res.write(":connected\n\n");
     const id = userId(res);
-    const listener = (e: OrderEvent) => {
-      if (e.user_id === id && !res.writableEnded)
-        res.write(`data: ${JSON.stringify({ order_id: e.order_id, status: e.status })}\n\n`);
+    const send = (order_id: string, status: string) => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify({ order_id, status })}\n\n`);
     };
-    services.orders.events.on("status", listener);
+    const stop = serverless ? pollOrders(id, send, () => res.end()) : listenForOrders(id, send);
     const ping = setInterval(() => {
       if (!res.writableEnded) res.write(":ping\n\n");
     }, 25_000);
     const cleanup = () => {
       clearInterval(ping);
-      services.orders.events.off("status", listener);
+      stop();
     };
     res.on("close", cleanup);
     res.on("error", cleanup);
   });
+
+  function listenForOrders(userId: string, send: (orderId: string, status: string) => void) {
+    const listener = (e: OrderEvent) => {
+      if (e.user_id === userId) send(e.order_id, e.status);
+    };
+    services.orders.events.on("status", listener);
+    return () => void services.orders.events.off("status", listener);
+  }
+
+  /** The change may be made by another instance, so look in the database. */
+  function pollOrders(userId: string, send: (orderId: string, status: string) => void, end: () => void) {
+    let known: Map<string, string> | undefined;
+    let stopped = false;
+    let timer: NodeJS.Timeout;
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        await services.orders.tick();
+        const orders = await services.orders.list(userId);
+        for (const o of orders)
+          if (known && (known.get(o.order_id) ?? "PLACED") !== o.status) send(o.order_id, o.status);
+        known = new Map(orders.map((o) => [o.order_id, o.status]));
+      } catch (e) {
+        console.error("Order status check failed:", (e as Error).message);
+      }
+      if (stopped) return;
+      if (Date.now() - started > SERVERLESS_STREAM_MS) return end();
+      timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }
 
   api.post("/chat", rateLimit(30), async (req, res) => {
     const { message } = z.object({ message: z.string().trim().min(1).max(1000) }).parse(req.body);
@@ -245,15 +293,18 @@ export function createApp(
     };
     let tools;
     try {
-      const session = getSession(id);
-      tools = await connectTools(`${selfUrl()}/mcp`, res.locals.token);
+      const session = await sessions.load(id);
+      tools = serverless
+        ? await connectClient(await inProcessTransport(services, res.locals.token))
+        : await connectTools(`${selfUrl()}/mcp`, res.locals.token);
       const context = { profile: await profile(res), usuals: await services.orders.usuals(id) };
       const model = getModel();
       const result = await runTurn({ model, tools, session, context, text: message, emit: send });
+      await sessions.save(id, session); // before "done", which lets the user send the next message
       send({ type: "done", model: model.name, usage: result.usage });
     } catch (e) {
       console.error(e);
-      sessions.delete(id);
+      await sessions.delete(id).catch(console.error);
       send({ type: "error", message: "Genie hit a problem talking to the model. Please try again." });
     } finally {
       busy.delete(id);
@@ -262,7 +313,7 @@ export function createApp(
     }
   });
   api.post("/chat/reset", async (_req, res) => {
-    sessions.delete(userId(res));
+    await sessions.delete(userId(res));
     await services.carts.clearConstraints(userId(res));
     res.json({ ok: true });
   });
@@ -271,7 +322,11 @@ export function createApp(
   app.use("/api", () => {
     throw new AppError("NOT_FOUND", "Not found", 404);
   });
-  app.use(express.static(fileURLToPath(new URL("../../web", import.meta.url))));
+  // Explicit routes rather than express.static, which Vercel ignores; this way the page
+  // is served with the same security headers everywhere.
+  const webDir = fileURLToPath(new URL("../../web/", import.meta.url));
+  for (const file of readdirSync(webDir))
+    app.get(file === "index.html" ? ["/", "/index.html"] : `/${file}`, (_req, res) => res.sendFile(file, { root: webDir }));
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof ZodError)

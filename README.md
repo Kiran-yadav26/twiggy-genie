@@ -114,11 +114,20 @@ Grading reads the database, not the model's claims: every ordered or carted dish
 
 ## Deploy
 
+### Vercel
+
+1. Create a Postgres database (for example at [Neon](https://neon.tech)) and copy its pooled connection string.
+2. In Vercel: import this repo, keep the root directory and framework preset (Express) as detected, and add the environment variable `DATABASE_URL`. `LLM_API_KEY` is optional. Redeploy after changing variables.
+
+`src/server.ts` is the entry point and `vercel.json` bundles `web/` and `data/` with it. Because Vercel runs no long-lived process, chat sessions are stored in the database, order statuses advance when requests arrive, live updates are polled every 2 seconds while the page is open, and Genie reaches the MCP tools inside the same process. Rate limits are counted per instance, so they are looser than on a single server.
+
+### Render or Docker
+
 `Dockerfile` and `render.yaml` are included. On Render: New > Blueprint, pick this repo, set `DATABASE_URL` (Neon or Supabase) and, optionally, `LLM_API_KEY`. Production refuses to start without a database unless `ALLOW_EPHEMERAL_DB=true`.
 
 GitHub Pages cannot run this app: it only serves static files. If Pages is enabled for the repository, turn it off under Settings > Pages.
 
-Run a single instance: chat sessions, rate limits and live order events are held in memory.
+On Render or Docker run a single instance: chat sessions, rate limits and live order events are held in memory.
 
 ## End-to-end tests
 

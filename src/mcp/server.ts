@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Request, Response } from "express";
 import { z } from "zod";
@@ -150,6 +151,18 @@ function buildServer(services: Services, userId: string): McpServer {
   }, ({ order_id }) => run(() => services.orders.cancel(userId, order_id)));
 
   return server;
+}
+
+/**
+ * The same MCP server and tools, linked to a client inside this process. Used where the
+ * app cannot call its own /mcp over the network (serverless has no local port).
+ */
+export async function inProcessTransport(services: Services, token: string): Promise<InMemoryTransport> {
+  const userId = await services.auth.authenticate(token);
+  if (!userId) throw new AppError("UNAUTHENTICATED", "Log in first", 401);
+  const [client, server] = InMemoryTransport.createLinkedPair();
+  await buildServer(services, userId).connect(server);
+  return client;
 }
 
 /** Stateless Streamable HTTP: a fresh server bound to the authenticated user for every request. */
